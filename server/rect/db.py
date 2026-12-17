@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS samples (
     ts       INTEGER NOT NULL,
     pv1      REAL,
     pv2      REAL,
+    pv_slave REAL,
     ext      REAL,
     house    REAL,
     grid_in  REAL,
@@ -71,6 +72,12 @@ class Database:
         self.conn.execute("PRAGMA journal_mode = WAL")
         self.conn.execute("PRAGMA foreign_keys = ON")
         self.conn.executescript(SCHEMA)
+        self._migrate()
+
+    def _migrate(self) -> None:
+        columns = {row["name"] for row in self.q("PRAGMA table_info(samples)")}
+        if "pv_slave" not in columns:  # added for master/slave systems
+            self.run("ALTER TABLE samples ADD COLUMN pv_slave REAL")
 
     def q(self, sql: str, *args) -> list[sqlite3.Row]:
         return self.conn.execute(sql, args).fetchall()

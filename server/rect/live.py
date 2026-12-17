@@ -10,12 +10,17 @@ Sign conventions, derived from captured data (check against the vendor app):
   g_sync.p_acc_lp           > 0 battery discharging, < 0 charging
   g_sync.p_ac_load_sum_lp   house load without the external S0 source, so
                             house consumption = load + io_board.s0_external_power
+
+Master/slave systems: only the master connects. It reports each slave in
+net.slave_data (not pushed, read on request, see ingest.py). The S0 value of
+the master is then the AC power of the slaves, not a separate generator.
 """
 
 import asyncio
 import logging
 import math
 import re
+import struct
 import time
 from datetime import date, datetime, time as dtime, timedelta
 
@@ -38,8 +43,39 @@ SN_RE = re.compile(r"^[A-Za-z0-9]{6,32}$")
 EXCLUDED_PREFIXES = ("wifi.",)
 EXCLUDED_NAMES = frozenset({"net.package"})
 
-SAMPLE_FIELDS = ("pv1", "pv2", "ext", "house", "grid_in", "grid_out", "bat_in", "bat_out", "soc")
+SAMPLE_FIELDS = ("pv1", "pv2", "pv_slave", "ext", "house", "grid_in", "grid_out", "bat_in", "bat_out", "soc")
 DAILY_FIELDS = ("pv_wh", "ext_wh", "house_wh", "import_wh", "export_wh", "charge_wh", "discharge_wh")
+
+SLAVE_DATA = "net.slave_data"
+SLAVE_RECORD_LEN = 108
+
+
+def _cstr(raw: bytes) -> str:
+    return raw.split(b"\x00", 1)[0].decode("ascii", "replace").strip()
+
+
+def parse_slave_data(raw: bytes, count: int | None) -> list[dict]:
+    """Decode net.slave_data of a master: one 108-byte little-endian record per slave.
+
+    Layout (reverse-engineered, checked against the slave's own values):
+      0..3 net.id, 4..27 name, 28..31 PV power W, 32..35 battery power W
+      (> 0 discharging), 36..39 SOC 0..1, 64..79 serial number.
+    """
+    records = len(raw) // SLAVE_RECORD_LEN if count is None else min(count, len(raw) // SLAVE_RECORD_LEN)
+    slaves = []
+    for i in range(records):
+        rec = raw[i * SLAVE_RECORD_LEN : (i + 1) * SLAVE_RECORD_LEN]
+        if not int.from_bytes(rec[0:4], "little"):
+            continue
+        pv, battery, soc = struct.unpack_from("<fff", rec, 28)
+        slaves.append({
+            "sn": _cstr(rec[64:80]),
+            "name": _cstr(rec[4:28]),
+            "pv": positive(clean(pv)),
+            "battery": clean(battery),
+            "soc": None if clean(soc) is None else clean(soc) * 100,
+        })
+    return slaves
 
 
 def is_excluded(name: str) -> bool:
@@ -81,6 +117,7 @@ class Inverter:
         self.bms_sn = bms_sn
         self.last_seen = last_seen
         self.values: dict[str, tuple[object, float]] = {}
+        self.slaves: tuple[list[dict], float] = ([], 0.0)
         self.subscribers: set[asyncio.Queue] = set()
         self._notify_handle: asyncio.TimerHandle | None = None
         self.bucket: int | None = None
@@ -94,6 +131,12 @@ class Inverter:
 
     def update(self, name: str, value) -> None:
         self.touch()
+        if name == SLAVE_DATA:
+            if isinstance(value, (bytes, bytearray)):
+                count = self.num("net.n_slaves", fresh=False)
+                self.slaves = (parse_slave_data(bytes(value), None if count is None else int(count)), self.last_seen)
+                self._schedule_notify()
+            return
         value = clean(value)
         if value is None or is_excluded(name):
             return
@@ -122,34 +165,72 @@ class Inverter:
     def online(self, now: float | None = None) -> bool:
         return bool(self.last_seen) and (now or time.time()) - self.last_seen < OFFLINE_S
 
+    def fresh_slaves(self) -> list[dict]:
+        slaves, ts = self.slaves
+        return slaves if time.time() - ts <= FRESH_S else []
+
+    @property
+    def has_slaves(self) -> bool:
+        return (self.num("net.n_slaves", fresh=False) or 0) > 0 or bool(self.slaves[0])
+
     @property
     def has_battery(self) -> bool:
-        return bool(self.bms_sn) or (self.num("power_mng.n_batteries", fresh=False) or 0) > 0
+        return (
+            bool(self.bms_sn)
+            or (self.num("power_mng.n_batteries", fresh=False) or 0) > 0
+            or any(s["soc"] is not None for s in self.slaves[0])
+        )
 
     @property
     def has_ext(self) -> bool:
-        return (self.num("energy.e_ext_total", fresh=False) or 0) > 0
+        # With slaves the S0 value is their AC power, already covered by the slave figures.
+        return (self.num("energy.e_ext_total", fresh=False) or 0) > 0 and not self.has_slaves
 
     def metrics(self) -> dict:
         pv1 = positive(self.num("dc_conv.dc_conv_struct[0].p_dc_lp"))
         pv2 = positive(self.num("dc_conv.dc_conv_struct[1].p_dc_lp"))
-        ext = self.num("io_board.s0_external_power") if self.has_ext else None
+        slaves = self.fresh_slaves()
+        slave_pvs = [s["pv"] for s in slaves if s["pv"] is not None]
+        pv_slave = sum(slave_pvs) if slave_pvs else None
+        s0 = self.num("io_board.s0_external_power")
         load = self.num("g_sync.p_ac_load_sum_lp")
         battery = soc = None
         if self.has_battery:
-            battery = self.num("g_sync.p_acc_lp")
-            soc = self.num("battery.soc")
-        pvs = [v for v in (pv1, pv2) if v is not None]
+            parts = [self.num("g_sync.p_acc_lp"), *(s["battery"] for s in slaves)]
+            parts = [p for p in parts if p is not None]
+            battery = sum(parts) if parts else None
+            soc = self.num("net.soc_av") if slaves else None
+            if soc is None:
+                soc = self.num("battery.soc")
+        pvs = [v for v in (pv1, pv2, pv_slave) if v is not None]
         return {
             "pv1": pv1,
             "pv2": pv2,
+            "pv_slave": pv_slave,
             "pv": sum(pvs) if pvs else None,
-            "ext": ext,
-            "house": None if load is None else load + (ext or 0.0),
+            "ext": s0 if self.has_ext else None,
+            "house": None if load is None else load + (s0 or 0.0),
             "grid": self.num("g_sync.p_ac_grid_sum_lp"),
             "battery": battery,
             "soc": None if soc is None else soc * 100,
         }
+
+    def devices(self) -> list[dict]:
+        """Per-device figures of a master/slave system; empty for a single inverter."""
+        slaves = self.fresh_slaves()
+        if not slaves:
+            return []
+        pvs = [v for v in (self.num("dc_conv.dc_conv_struct[0].p_dc_lp"), self.num("dc_conv.dc_conv_struct[1].p_dc_lp")) if v is not None]
+        soc = self.num("battery.soc")
+        master = {
+            "sn": self.sn,
+            "name": self.name,
+            "role": "master",
+            "pv": max(sum(pvs), 0.0) if pvs else None,
+            "battery": self.num("g_sync.p_acc_lp"),
+            "soc": None if soc is None else soc * 100,
+        }
+        return [master, *({**s, "role": "slave"} for s in slaves)]
 
     def faults(self) -> list[dict]:
         active = []
@@ -168,6 +249,7 @@ class Inverter:
         point = {
             "pv1": m["pv1"],
             "pv2": m["pv2"],
+            "pv_slave": m["pv_slave"],
             "ext": m["ext"],
             "house": m["house"],
             "grid_in": positive(m["grid"]),
@@ -269,7 +351,7 @@ class Hub:
     def update_daily(self, sn: str, day: date) -> None:
         start, end = day_bounds(day)
         row = self.db.one(
-            """SELECT SUM(COALESCE(pv1, 0) + COALESCE(pv2, 0)), SUM(ext), SUM(house),
+            """SELECT SUM(COALESCE(pv1, 0) + COALESCE(pv2, 0) + COALESCE(pv_slave, 0)), SUM(ext), SUM(house),
                       SUM(grid_in), SUM(grid_out), SUM(bat_in), SUM(bat_out)
                FROM samples WHERE sn = ? AND ts >= ? AND ts < ?""",
             sn, start, end,
@@ -303,6 +385,7 @@ class Hub:
             "has_battery": inv.has_battery,
             "has_ext": inv.has_ext,
             "power": inv.metrics(),
+            "devices": inv.devices(),
             "faults": inv.faults(),
             "today": self.today(inv.sn),
         }

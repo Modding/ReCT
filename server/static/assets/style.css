@@ -310,6 +310,7 @@ label.check { display: flex; align-items: center; gap: 8px; color: var(--text); 
 .list { width: 100%; border-collapse: collapse; }
 .list td { padding: 8px 4px; border-top: 1px solid var(--line); vertical-align: top; font-size: 14px; }
 .list .num { text-align: right; white-space: nowrap; }
+.list th { padding: 4px; font-size: 12px; font-weight: 500; color: var(--muted); text-align: right; }
 .details td:first-child { word-break: break-all; }
 
 .admin-user { border-top: 1px solid var(--line); padding: 10px 0; }

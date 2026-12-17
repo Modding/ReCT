@@ -17,7 +17,12 @@ Ein Container, ein Prozess, zwei Ports:
 | 8021 | Weboberfläche und API (hinter HAProxy/Cloudflare) |
 
 Der Wechselrichter sendet seine Werte von selbst (alle ~20 s Livewerte, alle 5 min
-baut er die Verbindung neu auf). ReCT sendet nie etwas an den Wechselrichter.
+baut er die Verbindung neu auf). ReCT schreibt nie etwas auf den Wechselrichter.
+
+Master/Slave-Anlagen: Nur der Master verbindet sich mit ReCT, wie beim alten Portal.
+Die Werte der Slaves (PV, Batterie, SOC) liefert der Master nicht von selbst; ReCT fragt
+sie alle 20 s per `READ` über dieselbe Verbindung ab (`net.n_slaves`, `net.slave_data`,
+`net.slave_p_total`, `net.soc_av`). Andere Befehle sendet ReCT nicht.
 
 Gespeichert wird wenig:
 

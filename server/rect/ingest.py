@@ -1,6 +1,8 @@
 """TCP 8899: accepts the portal connection of the inverters.
 
-The inverter pushes RESPONSE frames on its own; nothing is ever sent back.
+The inverter pushes RESPONSE frames on its own. The only thing ever sent back
+are READ requests for the master/slave values in POLL_NAMES, which the master
+does not push. There is no write path.
 Values that arrive before inverter_sn (sent every ~30 s) are held per
 connection until the serial number identifies the inverter.
 """
@@ -8,18 +10,22 @@ connection until the serial number identifies the inverter.
 import asyncio
 import logging
 
-from rctclient.frame import ReceiveFrame
+from rctclient.frame import ReceiveFrame, make_frame
 from rctclient.registry import REGISTRY
 from rctclient.types import Command
 from rctclient.utils import decode_value
 
-from .live import SN_RE, Hub, clean, is_excluded
+from .live import SLAVE_DATA, SN_RE, Hub, clean, is_excluded
 
 log = logging.getLogger("rect.ingest")
 
 FIRST_FRAME_TIMEOUT_S = 60  # scanners send no valid frame; drop them
 IDLE_TIMEOUT_S = 900
 MAX_PENDING = 500
+POLL_INTERVAL_S = 20
+POLL_NAMES = ("net.n_slaves", SLAVE_DATA, "net.slave_p_total", "net.soc_av")
+# Built once from READ frames only.
+POLL_REQUEST = b"".join(make_frame(Command.READ, REGISTRY.get_by_name(n).object_id) for n in POLL_NAMES)
 
 
 class Connection:
@@ -33,8 +39,18 @@ class Connection:
         self.pending: dict[str, object] = {}
         self.valid_frames = 0
 
+    async def poll(self) -> None:
+        try:
+            while True:
+                self.writer.write(POLL_REQUEST)
+                await self.writer.drain()
+                await asyncio.sleep(POLL_INTERVAL_S)
+        except (ConnectionError, OSError):
+            pass
+
     async def run(self) -> None:
         frame = ReceiveFrame()
+        poller = None
         try:
             while True:
                 timeout = IDLE_TIMEOUT_S if self.valid_frames else FIRST_FRAME_TIMEOUT_S
@@ -51,6 +67,8 @@ class Connection:
                     else:
                         if frame.complete():
                             self.valid_frames += 1
+                            if poller is None:  # a real inverter, not a scanner
+                                poller = asyncio.create_task(self.poll())
                             self.on_frame(frame)
                             frame = ReceiveFrame()
                         elif not used:
@@ -59,6 +77,8 @@ class Connection:
         except (asyncio.TimeoutError, ConnectionError, OSError):
             pass
         finally:
+            if poller:
+                poller.cancel()
             self.writer.close()
 
     def on_frame(self, frame: ReceiveFrame) -> None:
@@ -72,10 +92,13 @@ class Connection:
             return
         if is_excluded(info.name):
             return
-        try:
-            value = decode_value(info.response_data_type, frame.data)
-        except Exception:
-            return
+        if info.name == SLAVE_DATA:
+            value = bytes(frame.data)  # no data type in the registry; parsed in live.py
+        else:
+            try:
+                value = decode_value(info.response_data_type, frame.data)
+            except Exception:
+                return
         if info.name == "inverter_sn":
             self.identify(value)
         elif self.inverter:

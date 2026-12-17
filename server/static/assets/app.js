@@ -344,6 +344,28 @@ function statusRows(s) {
   return rows;
 }
 
+function devicesCard(s) {
+  if (!s.online || !s.devices || !s.devices.length) return "";
+  const battery = (w) => (w == null ? "–" : `${kw(w)} kW ${w > 20 ? "↓" : w < -20 ? "↑" : ""}`);
+  return `
+    <section class="card">
+      <h2>Geräte</h2>
+      <table class="list devices">
+        <tr><th></th><th>PV</th>${s.has_battery ? "<th>Batterie</th><th>SOC</th>" : ""}</tr>
+        ${s.devices
+          .map(
+            (d) => `<tr>
+              <td><strong>${esc(d.name || d.sn)}</strong><br><small class="muted">${d.role === "master" ? "Master" : "Slave"}</small></td>
+              <td class="num">${kw(d.pv)} kW</td>
+              ${s.has_battery ? `<td class="num">${battery(d.battery)}</td><td class="num">${d.soc == null ? "–" : F0.format(d.soc)} %</td>` : ""}
+            </tr>`
+          )
+          .join("")}
+      </table>
+      ${s.has_battery ? `<p class="hint muted">Batterie: ↓ entlädt, ↑ lädt.</p>` : ""}
+    </section>`;
+}
+
 function todayCard(s) {
   const t = s.today;
   const autarky = t.house_wh > 0 ? Math.max(0, Math.min(100, 100 * (1 - t.import_wh / t.house_wh))) : null;
@@ -398,6 +420,7 @@ function renderLive() {
         .join("")}</table>
       <p class="age muted" id="age"></p>
     </section>
+    ${devicesCard(s)}
     ${todayCard(s)}`;
   updateAge();
 }
@@ -436,12 +459,12 @@ function dayChart(data) {
   const rows = data.rows;
   if (!rows.length) return `<p class="muted center">Keine Daten für diesen Tag.</p>`;
   const get = (r, f) => r[idx[f]];
-  const sum = (a, b) => (a == null && b == null ? null : (a || 0) + (b || 0));
+  const sum = (...values) => (values.every((v) => v == null) ? null : values.reduce((a, v) => a + (v || 0), 0));
   const diff = (a, b) => (a == null && b == null ? null : (a || 0) - (b || 0));
   const hasExt = rows.some((r) => get(r, "ext") > 0);
   const hasBattery = rows.some((r) => get(r, "soc") != null);
   const series = [
-    { name: "Erzeugung", cls: "s-pv", v: rows.map((r) => sum(get(r, "pv1"), get(r, "pv2"))) },
+    { name: "Erzeugung", cls: "s-pv", v: rows.map((r) => sum(get(r, "pv1"), get(r, "pv2"), get(r, "pv_slave"))) },
     ...(hasExt ? [{ name: "Extern", cls: "s-ext", v: rows.map((r) => get(r, "ext")) }] : []),
     { name: "Verbrauch", cls: "s-house", v: rows.map((r) => get(r, "house")) },
     { name: "Netz", cls: "s-grid", v: rows.map((r) => diff(get(r, "grid_in"), get(r, "grid_out"))) },
