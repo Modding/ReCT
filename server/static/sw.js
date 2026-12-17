@@ -1,9 +1,12 @@
 // App shell cache so the installed app opens without network. API calls are never cached.
-const CACHE = "rect-v1";
+const CACHE = "rect-v2";
 const SHELL = [
   "/",
   "/assets/app.js",
   "/assets/style.css",
+  "/assets/i18n/index.json",
+  "/assets/i18n/en.json",
+  "/assets/i18n/de.json",
   "/manifest.webmanifest",
   "/assets/icons/icon.svg",
   "/assets/icons/icon-192.png",

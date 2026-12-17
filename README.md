@@ -106,7 +106,18 @@ Aus Mitschnitten abgeleitet, bitte mit der Hersteller-App gegenprüfen:
 
 - Das Protokoll hat keine Authentifizierung. Wer Seriennummern kennt, kann Daten für
   eine fremde Anlage an den Server schicken.
-- Fehler kommen nur als Bitfelder (`fault[0..3].flt`); eine Klartext-Zuordnung fehlt noch.
+- Fehler kommen als 128 Bit in `fault[0..3].flt`; Fehlernummer = Feld × 32 + Bit. Die
+  Klartexte stammen aus der Community-Doku von
+  [rctclient](https://rctclient.readthedocs.io/en/latest/inverter_faults.html), nicht vom
+  Hersteller, und können je nach Firmware abweichen.
+
+## Sprachen
+
+Alle Texte der Weboberfläche liegen in `server/static/assets/i18n/`: eine JSON-Datei je
+Sprache (`de.json`, `en.json`), dazu `index.json` mit der Liste für die Sprachauswahl.
+Neue Sprache: `en.json` kopieren, z. B. als `fr.json`, übersetzen und in `index.json`
+eintragen (`"fr": "Français"`). Fehlende Schlüssel fallen auf Englisch zurück. Die
+Sprache wählt man bei der Anmeldung oder im Menü; ohne Auswahl gilt die Browsersprache.
 
 ## Mitschnitt (Protokollforschung)
 

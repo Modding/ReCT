@@ -1,6 +1,5 @@
 "use strict";
 
-const DISCLAIMER = "ReCT ist ein unabhängiges Community-Projekt und steht in keiner Verbindung zur RCT Power GmbH.";
 const OFFLINE_S = 600;
 const LIVE_VIEWS = ["live", "history", "details"];
 
@@ -17,11 +16,79 @@ const state = {
   day: localDate(new Date()),
   month: localDate(new Date()).slice(0, 7),
   detailsFilter: "",
+  lang: "en",
+  loginMode: "login",
 };
 
-const F0 = new Intl.NumberFormat("de-DE", { maximumFractionDigits: 0 });
-const F1 = new Intl.NumberFormat("de-DE", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
-const F2 = new Intl.NumberFormat("de-DE", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+// ---------------------------------------------------------------- language
+
+// All texts live in /assets/i18n/<code>.json; index.json lists the available languages.
+// English is the reference: keys missing in another language fall back to it.
+let languages = { en: "English" };
+let fallback = {};
+let strings = {};
+let F0, F1, F2;
+
+function lookup(table, key) {
+  return key.split(".").reduce((node, part) => (node == null ? undefined : node[part]), table);
+}
+
+function has(key) {
+  return typeof lookup(strings, key) === "string" || typeof lookup(fallback, key) === "string";
+}
+
+function t(key, vars = {}) {
+  let text = lookup(strings, key);
+  if (typeof text !== "string") text = lookup(fallback, key);
+  if (typeof text !== "string") return key;
+  return text.replace(/\{(\w+)\}/g, (match, name) => (name in vars ? vars[name] : match));
+}
+
+async function fetchJson(path) {
+  const res = await fetch(path);
+  if (!res.ok) throw new Error(`${path}: ${res.status}`);
+  return res.json();
+}
+
+function preferredLanguage() {
+  const saved = localStorage.getItem("rect.lang");
+  if (saved && languages[saved]) return saved;
+  for (const tag of navigator.languages || [navigator.language || ""]) {
+    const code = tag.toLowerCase().split("-")[0];
+    if (languages[code]) return code;
+  }
+  return "en";
+}
+
+async function setLanguage(code) {
+  if (!languages[code]) code = "en";
+  strings = code === "en" ? fallback : await fetchJson(`/assets/i18n/${code}.json`).catch(() => fallback);
+  state.lang = code;
+  localStorage.setItem("rect.lang", code);
+  document.documentElement.lang = code;
+  const locale = t("locale");
+  F0 = new Intl.NumberFormat(locale, { maximumFractionDigits: 0 });
+  F1 = new Intl.NumberFormat(locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+  F2 = new Intl.NumberFormat(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+async function loadLanguages() {
+  languages = await fetchJson("/assets/i18n/index.json").catch(() => languages);
+  fallback = await fetchJson("/assets/i18n/en.json").catch(() => ({}));
+  await setLanguage(preferredLanguage());
+}
+
+function languageSelect() {
+  return `<select data-change="language" aria-label="${esc(t("common.language"))}">${Object.entries(languages)
+    .map(([code, name]) => `<option value="${esc(code)}"${code === state.lang ? " selected" : ""}>${esc(name)}</option>`)
+    .join("")}</select>`;
+}
+
+function faultText(fault) {
+  const code = fault.code ?? fault.field * 32 + fault.bit;
+  const text = has(`faults.${code}`) ? t(`faults.${code}`) : t("faults.unknown");
+  return t("faults.label", { code, text });
+}
 
 // ---------------------------------------------------------------- helpers
 
@@ -38,11 +105,11 @@ const kw = (w) => (w == null ? "–" : F2.format(Math.abs(w) / 1000));
 const kwh = (wh) => (wh == null ? "–" : F1.format(wh / 1000));
 
 function ago(seconds) {
-  if (seconds == null) return "nie";
-  if (seconds < 60) return `vor ${Math.max(0, Math.round(seconds))} s`;
-  if (seconds < 3600) return `vor ${Math.round(seconds / 60)} min`;
-  if (seconds < 86400) return `vor ${Math.round(seconds / 3600)} h`;
-  return `vor ${Math.round(seconds / 86400)} Tagen`;
+  if (seconds == null) return t("ago.never");
+  if (seconds < 60) return t("ago.s", { n: Math.max(0, Math.round(seconds)) });
+  if (seconds < 3600) return t("ago.min", { n: Math.round(seconds / 60) });
+  if (seconds < 86400) return t("ago.h", { n: Math.round(seconds / 3600) });
+  return t("ago.d", { n: Math.round(seconds / 86400) });
 }
 
 function content() {
@@ -64,7 +131,12 @@ async function api(path, { method = "GET", body } = {}) {
     options.headers["Content-Type"] = "application/json";
     options.body = JSON.stringify(body ?? {});
   }
-  const res = await fetch(path, options);
+  let res;
+  try {
+    res = await fetch(path, options);
+  } catch {
+    throw new Error(t("errors.network"));
+  }
   let data = null;
   try {
     data = await res.json();
@@ -74,16 +146,23 @@ async function api(path, { method = "GET", body } = {}) {
   if (res.status === 401 && path !== "/api/login") {
     state.me = null;
     renderLogin();
-    throw new Error("Bitte erneut anmelden");
+    throw new Error(t("errors.session_expired"));
   }
-  if (!res.ok) throw new Error((data && data.error) || `Fehler ${res.status}`);
+  if (!res.ok) throw new Error(errorText(data && data.error, res.status));
   return data;
+}
+
+// The server sends error codes; their texts are errors.<code> in the language files.
+function errorText(code, status) {
+  if (code && has(`errors.${code}`)) return t(`errors.${code}`);
+  return code || t("errors.unknown", { status });
 }
 
 // ---------------------------------------------------------------- start
 
 async function boot() {
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+  await loadLanguages();
   try {
     state.config = await api("/api/config");
   } catch {
@@ -142,23 +221,25 @@ document.addEventListener("visibilitychange", () => {
 
 function renderLogin(mode = "login") {
   closeStream();
+  state.loginMode = mode;
   const isLogin = mode === "login";
   app.innerHTML = `
     <div class="login">
       <section class="card login-card">
         <img src="/assets/icons/icon.svg" alt="" class="login-logo">
         <h1>ReCT</h1>
-        <p class="muted">Live-Werte und Verlauf deiner PV-Anlage</p>
+        <p class="muted">${t("app.tagline")}</p>
         <form data-form="${mode}">
-          <label>Benutzername<input name="username" autocomplete="username" required></label>
-          <label>Passwort<input name="password" type="password" required
+          <label>${t("login.username")}<input name="username" autocomplete="username" required></label>
+          <label>${t("login.password")}<input name="password" type="password" required
             autocomplete="${isLogin ? "current-password" : "new-password"}" minlength="${isLogin ? 1 : 8}"></label>
-          <button class="btn primary" type="submit">${isLogin ? "Anmelden" : "Konto erstellen"}</button>
+          <button class="btn primary" type="submit">${t(isLogin ? "login.submit" : "login.register_submit")}</button>
         </form>
         ${state.config.allow_registration
-          ? `<button class="link" data-action="${isLogin ? "show-register" : "show-login"}">${isLogin ? "Neues Konto erstellen" : "Zurück zur Anmeldung"}</button>`
+          ? `<button class="link" data-action="${isLogin ? "show-register" : "show-login"}">${t(isLogin ? "login.to_register" : "login.to_login")}</button>`
           : ""}
-        <p class="disclaimer">${DISCLAIMER}</p>
+        <div class="login-lang">${languageSelect()}</div>
+        <p class="disclaimer">${t("app.disclaimer")}</p>
       </section>
     </div>`;
 }
@@ -172,7 +253,7 @@ function render() {
   const current = inverters.find((i) => i.sn === state.sn);
   const title =
     inverters.length > 1
-      ? `<select class="inv-select" data-change="select-inverter" aria-label="Anlage">${inverters
+      ? `<select class="inv-select" data-change="select-inverter" aria-label="${esc(t("status.plant"))}">${inverters
           .map((i) => `<option value="${esc(i.sn)}"${i.sn === state.sn ? " selected" : ""}>${esc(i.name || i.sn)}</option>`)
           .join("")}</select>`
       : esc(current ? current.name || current.sn : "ReCT");
@@ -183,23 +264,24 @@ function render() {
     <header class="bar">
       <img src="/assets/icons/icon.svg" class="bar-logo" alt="">
       <div class="bar-title">${title}</div>
-      <button class="icon-btn" data-action="menu" aria-label="Menü" aria-expanded="${state.menuOpen}">${ICON_MENU}</button>
+      <button class="icon-btn" data-action="menu" aria-label="${esc(t("common.menu"))}" aria-expanded="${state.menuOpen}">${ICON_MENU}</button>
     </header>
     ${state.menuOpen
       ? `<nav class="menu">
-          ${state.sn ? item("live", "Live") : ""}
-          ${item("pair", "Anlage hinzufügen")}
-          ${state.sn ? item("share", "Anlage teilen") : ""}
-          ${item("password", "Passwort ändern")}
-          ${state.me.is_admin ? item("admin", "Verwaltung") : ""}
-          <button class="menu-item" data-action="logout">Abmelden (${esc(state.me.username)})</button>
+          ${state.sn ? item("live", t("menu.live")) : ""}
+          ${item("pair", t("menu.pair"))}
+          ${state.sn ? item("share", t("menu.share")) : ""}
+          ${item("password", t("menu.password"))}
+          ${state.me.is_admin ? item("admin", t("menu.admin")) : ""}
+          <label class="menu-item menu-lang">${t("common.language")} ${languageSelect()}</label>
+          <button class="menu-item" data-action="logout">${t("menu.logout", { name: esc(state.me.username) })}</button>
         </nav>`
       : ""}
     ${state.sn && LIVE_VIEWS.includes(state.view)
-      ? `<nav class="tabs">${tab("live", "Live")}${tab("history", "Verlauf")}${tab("details", "Details")}</nav>`
+      ? `<nav class="tabs">${tab("live", t("tabs.live"))}${tab("history", t("tabs.history"))}${tab("details", t("tabs.details"))}</nav>`
       : ""}
     <main id="content" class="content"></main>
-    <footer class="disclaimer">${DISCLAIMER}</footer>`;
+    <footer class="disclaimer">${t("app.disclaimer")}</footer>`;
   renderView();
 }
 
@@ -220,10 +302,10 @@ function renderView() {
 function renderEmpty() {
   content().innerHTML = `
     <section class="card center">
-      <h2>Noch keine Anlage</h2>
-      <p class="muted">Füge deine Anlage mit ihren Seriennummern hinzu${state.me.is_admin ? " oder weise sie dir in der Verwaltung zu" : ""}.</p>
-      <button class="btn primary" data-action="view" data-view="pair">Anlage hinzufügen</button>
-      ${state.me.is_admin ? `<button class="btn" data-action="view" data-view="admin">Verwaltung</button>` : ""}
+      <h2>${t("empty.title")}</h2>
+      <p class="muted">${t(state.me.is_admin ? "empty.text_admin" : "empty.text")}</p>
+      <button class="btn primary" data-action="view" data-view="pair">${t("empty.pair")}</button>
+      ${state.me.is_admin ? `<button class="btn" data-action="view" data-view="admin">${t("empty.admin")}</button>` : ""}
     </section>`;
 }
 
@@ -298,7 +380,7 @@ function node(kind, value, extra = "") {
       <g class="ico">${extra || ICONS[kind]}</g>
     </g>
     <text x="${x}" y="${y + 44}" class="node-value">${kw(value)}</text>
-    <text x="${x}" y="${y + 56}" class="node-unit">kW</text>`;
+    <text x="${x}" y="${y + 56}" class="node-unit">${t("common.kw")}</text>`;
 }
 
 function flowSvg(s) {
@@ -312,7 +394,7 @@ function flowSvg(s) {
     : "";
   const soc = p.soc;
   return `
-    <svg viewBox="0 0 300 320" class="flow" role="img" aria-label="Energiefluss">
+    <svg viewBox="0 0 300 320" class="flow" role="img" aria-label="${esc(t("flow.title"))}">
       <circle cx="${C}" cy="${C}" r="${R}" class="ring"/>
       ${spokes}
       ${flows}
@@ -328,73 +410,73 @@ function flowSvg(s) {
 }
 
 function statusRows(s) {
-  if (!s.online) return [["Anlage", ["OFFLINE", "warn"]]];
+  if (!s.online) return [[t("status.plant"), [t("status.offline"), "warn"]]];
   const p = s.power;
   const grid = p.grid || 0;
   const imported = Math.max(grid, 0);
   const house = Math.max(p.house || 0, 0);
   const rows = [
-    ["Erzeugung", (p.pv || 0) > 20 ? ["ERZEUGUNG", "ok"] : ["KEINE", "idle"]],
-    ["Verbrauch", imported < 50 ? ["UNABHÄNGIG", "ok"] : imported < house - 50 ? ["TEILWEISE NETZ", "warn"] : ["NETZBEZUG", "warn"]],
-    ["Netz", Math.abs(grid) < 50 ? ["UNABHÄNGIG", "ok"] : grid > 0 ? ["BEZUG", "warn"] : ["EINSPEISUNG", "ok"]],
+    ["generation", (p.pv || 0) > 20 ? ["producing", "ok"] : ["none", "idle"]],
+    ["consumption", imported < 50 ? ["independent", "ok"] : imported < house - 50 ? ["partly_grid", "warn"] : ["grid_draw", "warn"]],
+    ["grid", Math.abs(grid) < 50 ? ["independent", "ok"] : grid > 0 ? ["import", "warn"] : ["export", "ok"]],
   ];
   if (s.has_battery) {
     const b = p.battery || 0;
-    rows.push(["Batterie", b < -20 ? ["LADUNG", "ok"] : b > 20 ? ["ENTLADUNG", "warn"] : ["STANDBY", "idle"]]);
+    rows.push(["battery", b < -20 ? ["charging", "ok"] : b > 20 ? ["discharging", "warn"] : ["standby", "idle"]]);
   }
-  if (s.has_ext) rows.push(["Extern (S0)", (p.ext || 0) > 20 ? ["AKTIV", "ok"] : ["KEINE", "idle"]]);
-  return rows;
+  if (s.has_ext) rows.push(["ext", (p.ext || 0) > 20 ? ["active", "ok"] : ["none", "idle"]]);
+  return rows.map(([label, [badge, cls]]) => [t(`status.${label}`), [t(`status.${badge}`), cls]]);
 }
 
 function devicesCard(s) {
   if (!s.online || !s.devices || !s.devices.length) return "";
-  const battery = (w) => (w == null ? "–" : `${kw(w)} kW ${w > 20 ? "↓" : w < -20 ? "↑" : ""}`);
+  const battery = (w) => (w == null ? "–" : `${kw(w)} ${t("common.kw")} ${w > 20 ? "↓" : w < -20 ? "↑" : ""}`);
   return `
     <section class="card">
-      <h2>Geräte</h2>
+      <h2>${t("devices.title")}</h2>
       <table class="list devices">
-        <tr><th></th><th>PV</th>${s.has_battery ? "<th>Batterie</th><th>SOC</th>" : ""}</tr>
+        <tr><th></th><th>${t("devices.pv")}</th>${s.has_battery ? `<th>${t("devices.battery")}</th><th>${t("devices.soc")}</th>` : ""}</tr>
         ${s.devices
           .map(
             (d) => `<tr>
-              <td><strong>${esc(d.name || d.sn)}</strong><br><small class="muted">${d.role === "master" ? "Master" : "Slave"}</small></td>
-              <td class="num">${kw(d.pv)} kW</td>
+              <td><strong>${esc(d.name || d.sn)}</strong><br><small class="muted">${t(d.role === "master" ? "devices.master" : "devices.slave")}</small></td>
+              <td class="num">${kw(d.pv)} ${t("common.kw")}</td>
               ${s.has_battery ? `<td class="num">${battery(d.battery)}</td><td class="num">${d.soc == null ? "–" : F0.format(d.soc)} %</td>` : ""}
             </tr>`
           )
           .join("")}
       </table>
-      ${s.has_battery ? `<p class="hint muted">Batterie: ↓ entlädt, ↑ lädt.</p>` : ""}
+      ${s.has_battery ? `<p class="hint muted">${t("devices.hint")}</p>` : ""}
     </section>`;
 }
 
 function todayCard(s) {
-  const t = s.today;
-  const autarky = t.house_wh > 0 ? Math.max(0, Math.min(100, 100 * (1 - t.import_wh / t.house_wh))) : null;
+  const d = s.today;
+  const autarky = d.house_wh > 0 ? Math.max(0, Math.min(100, 100 * (1 - d.import_wh / d.house_wh))) : null;
   const tiles = [
-    ["Erzeugung", kwh(t.pv_wh), "kWh"],
-    ...(s.has_ext ? [["Extern (S0)", kwh(t.ext_wh), "kWh"]] : []),
-    ["Verbrauch", kwh(t.house_wh), "kWh"],
-    ["Netzbezug", kwh(t.import_wh), "kWh"],
-    ["Einspeisung", kwh(t.export_wh), "kWh"],
-    ...(s.has_battery ? [["Batterie geladen", kwh(t.charge_wh), "kWh"], ["Batterie entladen", kwh(t.discharge_wh), "kWh"]] : []),
-    ["Autarkie", autarky == null ? "–" : F0.format(autarky), "%"],
+    ["generation", kwh(d.pv_wh)],
+    ...(s.has_ext ? [["ext", kwh(d.ext_wh)]] : []),
+    ["consumption", kwh(d.house_wh)],
+    ["import", kwh(d.import_wh)],
+    ["export", kwh(d.export_wh)],
+    ...(s.has_battery ? [["charged", kwh(d.charge_wh)], ["discharged", kwh(d.discharge_wh)]] : []),
+    ["autarky", autarky == null ? "–" : F0.format(autarky), "%"],
   ];
   return `
     <section class="card">
-      <h2>Heute</h2>
+      <h2>${t("today.title")}</h2>
       <div class="tiles">${tiles
-        .map(([label, value, unit]) => `<div class="tile"><span class="tile-label">${label}</span><span class="tile-value">${value} <small>${unit}</small></span></div>`)
+        .map(([key, value, unit = t("common.kwh")]) => `<div class="tile"><span class="tile-label">${t(`today.${key}`)}</span><span class="tile-value">${value} <small>${unit}</small></span></div>`)
         .join("")}</div>
     </section>`;
 }
 
 function banners(s) {
   let out = "";
-  if (!s.online) out += `<div class="banner warn">Anlage offline. Letzte Daten ${ago(currentAge())}.</div>`;
+  if (!s.online) out += `<div class="banner warn">${t("banner.offline", { age: ago(currentAge()) })}</div>`;
   if (s.faults.length) {
-    const list = s.faults.map((f) => `Feld ${f.field} Bit ${f.bit}`).join(", ");
-    out += `<div class="banner danger">Fehler gemeldet: ${esc(list)}</div>`;
+    const list = s.faults.map((f) => `<li>${esc(faultText(f))}</li>`).join("");
+    out += `<div class="banner danger">${t("banner.faults")}<ul class="fault-list">${list}</ul></div>`;
   }
   return out;
 }
@@ -409,13 +491,13 @@ function renderLive() {
   if (!c) return;
   const s = state.snap;
   if (!s || s.sn !== state.sn) {
-    c.innerHTML = `<section class="card center muted">Warte auf Daten …</section>`;
+    c.innerHTML = `<section class="card center muted">${t("flow.waiting")}</section>`;
     return;
   }
   c.innerHTML = `
     ${banners(s)}
     <section class="card">
-      <h2 class="flow-title">Energiefluss</h2>
+      <h2 class="flow-title">${t("flow.title")}</h2>
       ${flowSvg(s)}
       <table class="status">${statusRows(s)
         .map(([label, [text, cls]]) => `<tr><td>${label}</td><td><span class="badge ${cls}">${text}</span></td></tr>`)
@@ -431,7 +513,7 @@ function updateAge() {
   const el = document.getElementById("age");
   if (!el || !state.snap) return;
   const age = currentAge();
-  el.textContent = `Stand: ${ago(age)}`;
+  el.textContent = t("flow.age", { age: ago(age) });
   if (state.snap.online && age != null && age > OFFLINE_S) {
     state.snap.online = false;
     renderLive();
@@ -459,18 +541,18 @@ function niceTicks(min, max, count = 4) {
 function dayChart(data) {
   const idx = Object.fromEntries(data.fields.map((f, i) => [f, i]));
   const rows = data.rows;
-  if (!rows.length) return `<p class="muted center">Keine Daten für diesen Tag.</p>`;
+  if (!rows.length) return `<p class="muted center">${t("history.no_day")}</p>`;
   const get = (r, f) => r[idx[f]];
   const sum = (...values) => (values.every((v) => v == null) ? null : values.reduce((a, v) => a + (v || 0), 0));
   const diff = (a, b) => (a == null && b == null ? null : (a || 0) - (b || 0));
   const hasExt = rows.some((r) => get(r, "ext") > 0);
   const hasBattery = rows.some((r) => get(r, "soc") != null);
   const series = [
-    { name: "Erzeugung", cls: "s-pv", v: rows.map((r) => sum(get(r, "pv1"), get(r, "pv2"), get(r, "pv_slave"))) },
-    ...(hasExt ? [{ name: "Extern", cls: "s-ext", v: rows.map((r) => get(r, "ext")) }] : []),
-    { name: "Verbrauch", cls: "s-house", v: rows.map((r) => get(r, "house")) },
-    { name: "Netz", cls: "s-grid", v: rows.map((r) => diff(get(r, "grid_in"), get(r, "grid_out"))) },
-    ...(hasBattery ? [{ name: "Batterie", cls: "s-bat", v: rows.map((r) => diff(get(r, "bat_out"), get(r, "bat_in"))) }] : []),
+    { name: t("history.generation"), cls: "s-pv", v: rows.map((r) => sum(get(r, "pv1"), get(r, "pv2"), get(r, "pv_slave"))) },
+    ...(hasExt ? [{ name: t("history.ext"), cls: "s-ext", v: rows.map((r) => get(r, "ext")) }] : []),
+    { name: t("history.consumption"), cls: "s-house", v: rows.map((r) => get(r, "house")) },
+    { name: t("history.grid"), cls: "s-grid", v: rows.map((r) => diff(get(r, "grid_in"), get(r, "grid_out"))) },
+    ...(hasBattery ? [{ name: t("history.battery"), cls: "s-bat", v: rows.map((r) => diff(get(r, "bat_out"), get(r, "bat_in"))) }] : []),
   ];
   const ts = rows.map((r) => get(r, "ts"));
   const all = series.flatMap((s) => s.v).filter((v) => v != null).map((v) => v / 1000);
@@ -505,18 +587,18 @@ function dayChart(data) {
     const xs = x(data.start + h * 3600);
     svg += `<text x="${xs}" y="${CH - 6}" class="tick" text-anchor="middle">${h}:00</text>`;
   }
-  svg += `<text x="4" y="${PAD.t + 2}" class="tick">kW</text>`;
+  svg += `<text x="4" y="${PAD.t + 2}" class="tick">${t("common.kw")}</text>`;
   if (hasBattery) {
     for (const pct of [0, 50, 100]) svg += `<text x="${CW - PAD.r + 4}" y="${ySoc(pct) + 3}" class="tick">${pct}%</text>`;
     svg += `<path d="${line(rows.map((r) => get(r, "soc")), ySoc)}" class="series s-soc"/>`;
   }
   for (const s of series) svg += `<path d="${line(s.v.map((v) => (v == null ? null : v / 1000)), y)}" class="series ${s.cls}"/>`;
   svg += `</svg>`;
-  const legend = [...series, ...(hasBattery ? [{ name: "SOC", cls: "s-soc" }] : [])]
+  const legend = [...series, ...(hasBattery ? [{ name: t("history.soc"), cls: "s-soc" }] : [])]
     .map((s) => `<span class="legend-item"><i class="swatch ${s.cls}"></i>${s.name}</span>`)
     .join("");
   return `${svg}<div class="legend">${legend}</div>
-    <p class="hint muted">Netz: + Bezug, − Einspeisung.${hasBattery ? " Batterie: + Entladung, − Ladung." : ""}</p>`;
+    <p class="hint muted">${t("history.hint_grid")}${hasBattery ? ` ${t("history.hint_battery")}` : ""}</p>`;
 }
 
 function monthChart(data) {
@@ -526,7 +608,7 @@ function monthChart(data) {
   const days = new Date(year, month, 0).getDate();
   const totals = Object.fromEntries(data.fields.slice(1).map((f) => [f, 0]));
   for (const r of data.rows) for (const f of data.fields.slice(1)) totals[f] += r[idx[f]] || 0;
-  if (!data.rows.length) return `<p class="muted center">Keine Daten für diesen Monat.</p>`;
+  if (!data.rows.length) return `<p class="muted center">${t("history.no_month")}</p>`;
 
   const values = [];
   for (let d = 1; d <= days; d++) {
@@ -542,7 +624,7 @@ function monthChart(data) {
     svg += `<line x1="${PAD.l}" x2="${CW - 6}" y1="${y(t)}" y2="${y(t)}" class="grid-line"/>`;
     svg += `<text x="${PAD.l - 4}" y="${y(t) + 3}" class="tick" text-anchor="end">${F0.format(t)}</text>`;
   }
-  svg += `<text x="4" y="${PAD.t + 2}" class="tick">kWh</text>`;
+  svg += `<text x="4" y="${PAD.t + 2}" class="tick">${t("common.kwh")}</text>`;
   values.forEach(([pv, house], i) => {
     const x0 = PAD.l + i * slot;
     const w = Math.max(1, slot / 2 - 1);
@@ -555,39 +637,38 @@ function monthChart(data) {
   svg += `</svg>`;
   const autarky = totals.house_wh > 0 ? Math.max(0, 100 * (1 - totals.import_wh / totals.house_wh)) : null;
   const tiles = [
-    ["Erzeugung", kwh(totals.pv_wh), "kWh"],
-    ["Verbrauch", kwh(totals.house_wh), "kWh"],
-    ["Netzbezug", kwh(totals.import_wh), "kWh"],
-    ["Einspeisung", kwh(totals.export_wh), "kWh"],
-    ["Autarkie", autarky == null ? "–" : F0.format(autarky), "%"],
+    ["generation", kwh(totals.pv_wh)],
+    ["consumption", kwh(totals.house_wh)],
+    ["import", kwh(totals.import_wh)],
+    ["export", kwh(totals.export_wh)],
+    ["autarky", autarky == null ? "–" : F0.format(autarky), "%"],
   ];
   return `${svg}
-    <div class="legend"><span class="legend-item"><i class="swatch s-pv"></i>Erzeugung</span><span class="legend-item"><i class="swatch s-house"></i>Verbrauch</span></div>
+    <div class="legend"><span class="legend-item"><i class="swatch s-pv"></i>${t("history.generation")}</span><span class="legend-item"><i class="swatch s-house"></i>${t("history.consumption")}</span></div>
     <div class="tiles">${tiles
-      .map(([l, v, u]) => `<div class="tile"><span class="tile-label">${l}</span><span class="tile-value">${v} <small>${u}</small></span></div>`)
+      .map(([key, v, u = t("common.kwh")]) => `<div class="tile"><span class="tile-label">${t(`today.${key}`)}</span><span class="tile-value">${v} <small>${u}</small></span></div>`)
       .join("")}</div>`;
 }
 
-const MONTHS = ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember"];
-
 async function renderHistory() {
   const [year, month] = state.month.split("-").map(Number);
+  const monthName = new Intl.DateTimeFormat(t("locale"), { month: "long", year: "numeric" }).format(new Date(year, month - 1, 1));
   content().innerHTML = `
     <section class="card">
       <div class="card-head">
-        <button class="icon-btn" data-action="day-step" data-step="-1" aria-label="Vorheriger Tag">‹</button>
-        <input type="date" value="${state.day}" data-change="day" aria-label="Tag">
-        <button class="icon-btn" data-action="day-step" data-step="1" aria-label="Nächster Tag">›</button>
+        <button class="icon-btn" data-action="day-step" data-step="-1" aria-label="${esc(t("history.prev_day"))}">‹</button>
+        <input type="date" value="${state.day}" data-change="day" aria-label="${esc(t("history.day"))}">
+        <button class="icon-btn" data-action="day-step" data-step="1" aria-label="${esc(t("history.next_day"))}">›</button>
       </div>
-      <div id="day-chart" class="muted center">Lade …</div>
+      <div id="day-chart" class="muted center">${t("common.loading")}</div>
     </section>
     <section class="card">
       <div class="card-head">
-        <button class="icon-btn" data-action="month-step" data-step="-1" aria-label="Vorheriger Monat">‹</button>
-        <strong>${MONTHS[month - 1]} ${year}</strong>
-        <button class="icon-btn" data-action="month-step" data-step="1" aria-label="Nächster Monat">›</button>
+        <button class="icon-btn" data-action="month-step" data-step="-1" aria-label="${esc(t("history.prev_month"))}">‹</button>
+        <strong>${esc(monthName)}</strong>
+        <button class="icon-btn" data-action="month-step" data-step="1" aria-label="${esc(t("history.next_month"))}">›</button>
       </div>
-      <div id="month-chart" class="muted center">Lade …</div>
+      <div id="month-chart" class="muted center">${t("common.loading")}</div>
     </section>`;
   const sn = encodeURIComponent(state.sn);
   const [day, monthData] = await Promise.all([
@@ -606,14 +687,14 @@ async function renderHistory() {
 // ---------------------------------------------------------------- details
 
 async function renderDetails() {
-  content().innerHTML = `<section class="card muted center">Lade …</section>`;
+  content().innerHTML = `<section class="card muted center">${t("common.loading")}</section>`;
   const rows = await api(`/api/inverters/${encodeURIComponent(state.sn)}/details`);
   if (state.view !== "details") return;
   const value = (v) => (typeof v === "number" && !Number.isInteger(v) ? F2.format(v) : String(v));
   content().innerHTML = `
     <section class="card">
-      <input type="search" placeholder="Filtern …" value="${esc(state.detailsFilter)}" data-input="details-filter" class="filter">
-      <p class="muted hint">Alle Werte, die die Anlage zuletzt gesendet hat. Fehlerbits: fault[0..3].flt.</p>
+      <input type="search" placeholder="${esc(t("details.filter"))}" value="${esc(state.detailsFilter)}" data-input="details-filter" class="filter">
+      <p class="muted hint">${t("details.hint")}</p>
       <table class="list details">${rows
         .map(
           (r) => `<tr data-search="${esc(`${r.name} ${r.desc}`.toLowerCase())}">
@@ -636,50 +717,50 @@ function applyDetailsFilter() {
 function renderPair() {
   content().innerHTML = `
     <section class="card">
-      <h2>Anlage hinzufügen</h2>
-      <p class="muted">Die Anlage muss schon mit diesem Server verbunden sein. Die Seriennummern stehen in der Hersteller-App oder auf dem Typenschild.</p>
+      <h2>${t("pair.title")}</h2>
+      <p class="muted">${t("pair.text")}</p>
       <form data-form="pair">
-        <label>Seriennummer Wechselrichter<input name="inverter_sn" required autocomplete="off" placeholder="z. B. 0000A000000000"></label>
-        <label>Seriennummer einer Batterie (BMS oder ein beliebiges Modul)<input name="battery_sn" required autocomplete="off"></label>
-        <button class="btn primary" type="submit">Hinzufügen</button>
+        <label>${t("pair.inverter_sn")}<input name="inverter_sn" required autocomplete="off" placeholder="${esc(t("pair.example", { sn: "0000A000000000" }))}"></label>
+        <label>${t("pair.battery_sn")}<input name="battery_sn" required autocomplete="off"></label>
+        <button class="btn primary" type="submit">${t("pair.submit")}</button>
       </form>
-      <p class="muted hint">Gehört die Anlage schon jemandem, kann der Besitzer sie unter „Anlage teilen“ für dich freigeben. Anlagen ohne Batterie weist der Admin zu.</p>
+      <p class="muted hint">${t("pair.hint")}</p>
     </section>`;
 }
 
 async function renderShare() {
   if (!state.sn) return renderEmpty();
-  content().innerHTML = `<section class="card muted center">Lade …</section>`;
+  content().innerHTML = `<section class="card muted center">${t("common.loading")}</section>`;
   const users = await api(`/api/inverters/${encodeURIComponent(state.sn)}/users`);
   if (state.view !== "share") return;
   const current = state.me.inverters.find((i) => i.sn === state.sn);
   content().innerHTML = `
     <section class="card">
-      <h2>Anlage teilen</h2>
-      <p class="muted">${esc(current ? current.name || current.sn : state.sn)} sehen zurzeit:</p>
+      <h2>${t("share.title")}</h2>
+      <p class="muted">${t("share.current", { name: esc(current ? current.name || current.sn : state.sn) })}</p>
       <div class="chips">${users.map((u) => `<span class="chip chip-plain">${esc(u)}</span>`).join("")}</div>
       <form data-form="share" class="share-form">
-        <label>Benutzername der Person, die die Anlage sehen soll<input name="username" required autocomplete="off"></label>
-        <button class="btn primary" type="submit">Teilen</button>
+        <label>${t("share.username")}<input name="username" required autocomplete="off"></label>
+        <button class="btn primary" type="submit">${t("share.submit")}</button>
       </form>
-      <p class="muted hint">Die Person braucht schon ein Konto. Alle, mit denen die Anlage geteilt ist, haben dieselben Rechte. Entfernen kann nur der Admin.</p>
+      <p class="muted hint">${t("share.hint")}</p>
     </section>`;
 }
 
 function renderPassword() {
   content().innerHTML = `
     <section class="card">
-      <h2>Passwort ändern</h2>
+      <h2>${t("password.title")}</h2>
       <form data-form="password">
-        <label>Aktuelles Passwort<input name="current" type="password" required autocomplete="current-password"></label>
-        <label>Neues Passwort<input name="new" type="password" required minlength="8" autocomplete="new-password"></label>
-        <button class="btn primary" type="submit">Speichern</button>
+        <label>${t("password.current")}<input name="current" type="password" required autocomplete="current-password"></label>
+        <label>${t("password.new")}<input name="new" type="password" required minlength="8" autocomplete="new-password"></label>
+        <button class="btn primary" type="submit">${t("password.submit")}</button>
       </form>
     </section>`;
 }
 
 async function renderAdmin() {
-  content().innerHTML = `<section class="card muted center">Lade …</section>`;
+  content().innerHTML = `<section class="card muted center">${t("common.loading")}</section>`;
   const [users, inverters] = await Promise.all([api("/api/admin/users"), api("/api/admin/inverters")]);
   if (state.view !== "admin") return;
   const label = (sn) => {
@@ -690,51 +771,51 @@ async function renderAdmin() {
   const now = Date.now() / 1000;
   content().innerHTML = `
     <section class="card">
-      <h2>Benutzer</h2>
+      <h2>${t("admin.users")}</h2>
       ${users
         .map(
           (u) => `
         <div class="admin-user">
-          <div class="row"><strong>${esc(u.username)}</strong>${u.is_admin ? ` <span class="badge idle">ADMIN</span>` : ""}</div>
+          <div class="row"><strong>${esc(u.username)}</strong>${u.is_admin ? ` <span class="badge idle">${t("admin.admin_badge")}</span>` : ""}</div>
           <div class="chips">${
             u.inverters
-              .map((sn) => `<span class="chip">${esc(label(sn))}<button class="chip-x" data-action="admin-unlink" data-user="${u.id}" data-sn="${esc(sn)}" aria-label="Zuweisung entfernen">×</button></span>`)
-              .join("") || `<span class="muted">Keine Anlagen</span>`
+              .map((sn) => `<span class="chip">${esc(label(sn))}<button class="chip-x" data-action="admin-unlink" data-user="${u.id}" data-sn="${esc(sn)}" aria-label="${esc(t("admin.remove_link"))}">×</button></span>`)
+              .join("") || `<span class="muted">${t("admin.no_inverters")}</span>`
           }</div>
           ${inverters.length
-            ? `<div class="row"><select data-link-select="${u.id}" aria-label="Anlage">${options}</select>
-               <button class="btn small" data-action="admin-link" data-user="${u.id}">Zuweisen</button></div>`
+            ? `<div class="row"><select data-link-select="${u.id}" aria-label="${esc(t("admin.inverter_select"))}">${options}</select>
+               <button class="btn small" data-action="admin-link" data-user="${u.id}">${t("admin.assign")}</button></div>`
             : ""}
           <div class="row">
-            <button class="btn small" data-action="admin-reset" data-user="${u.id}" data-name="${esc(u.username)}">Passwort zurücksetzen</button>
-            ${u.id !== state.me.id ? `<button class="btn small danger" data-action="admin-delete" data-user="${u.id}" data-name="${esc(u.username)}">Löschen</button>` : ""}
+            <button class="btn small" data-action="admin-reset" data-user="${u.id}" data-name="${esc(u.username)}">${t("admin.reset")}</button>
+            ${u.id !== state.me.id ? `<button class="btn small danger" data-action="admin-delete" data-user="${u.id}" data-name="${esc(u.username)}">${t("admin.delete")}</button>` : ""}
           </div>
         </div>`
         )
         .join("")}
     </section>
     <section class="card">
-      <h2>Neuer Benutzer</h2>
+      <h2>${t("admin.new_user")}</h2>
       <form data-form="admin-create">
-        <label>Benutzername<input name="username" required autocomplete="off"></label>
-        <label>Passwort<input name="password" type="password" required minlength="8" autocomplete="new-password"></label>
-        <label class="check"><input name="is_admin" type="checkbox"> Admin</label>
-        <button class="btn primary" type="submit">Anlegen</button>
+        <label>${t("admin.username")}<input name="username" required autocomplete="off"></label>
+        <label>${t("admin.password")}<input name="password" type="password" required minlength="8" autocomplete="new-password"></label>
+        <label class="check"><input name="is_admin" type="checkbox"> ${t("admin.is_admin")}</label>
+        <button class="btn primary" type="submit">${t("admin.create")}</button>
       </form>
     </section>
     <section class="card">
-      <h2>Anlagen</h2>
+      <h2>${t("admin.inverters")}</h2>
       ${inverters.length
         ? `<table class="list">${inverters
             .map(
               (i) => `<tr>
                 <td><strong>${esc(i.name || i.sn)}</strong><br><small class="muted mono">${esc(i.sn)}</small></td>
-                <td><span class="badge ${i.online ? "ok" : "warn"}">${i.online ? "ONLINE" : "OFFLINE"}</span><br><small class="muted">${ago(now - i.last_seen)}</small></td>
+                <td><span class="badge ${i.online ? "ok" : "warn"}">${t(i.online ? "admin.online" : "admin.offline")}</span><br><small class="muted">${ago(now - i.last_seen)}</small></td>
                 <td><small>${esc(i.users.join(", ") || "–")}</small></td>
               </tr>`
             )
             .join("")}</table>`
-        : `<p class="muted">Noch keine Anlage verbunden.</p>`}
+        : `<p class="muted">${t("admin.none_connected")}</p>`}
     </section>`;
 }
 
@@ -753,17 +834,17 @@ const forms = {
     localStorage.setItem("rect.sn", res.sn);
     state.view = "live";
     await loadMe();
-    toast("Anlage hinzugefügt");
+    toast(t("pair.done"));
   },
   async share(data, form) {
     await api(`/api/inverters/${encodeURIComponent(state.sn)}/share`, { method: "POST", body: { username: data.username } });
     form.reset();
-    toast(`Geteilt mit ${data.username}`);
+    toast(t("share.done", { name: data.username }));
     await renderShare();
   },
   async password(data) {
     await api("/api/me/password", { method: "POST", body: { current: data.current, new: data.new } });
-    toast("Passwort geändert");
+    toast(t("password.done"));
     setView("live");
   },
   async "admin-create"(data, form) {
@@ -772,7 +853,7 @@ const forms = {
       body: { username: data.username, password: data.password, is_admin: data.is_admin === "on" },
     });
     form.reset();
-    toast("Benutzer angelegt");
+    toast(t("admin.created"));
     await renderAdmin();
   },
 };
@@ -819,13 +900,13 @@ const actions = {
     await refreshAfterAdminChange();
   },
   async "admin-reset"(el) {
-    const password = prompt(`Neues Passwort für ${el.dataset.name} (mindestens 8 Zeichen):`);
+    const password = prompt(t("admin.reset_prompt", { name: el.dataset.name }));
     if (!password) return;
     await api(`/api/admin/users/${el.dataset.user}/password`, { method: "POST", body: { password } });
-    toast("Passwort zurückgesetzt");
+    toast(t("admin.reset_done"));
   },
   async "admin-delete"(el) {
-    if (!confirm(`Benutzer ${el.dataset.name} wirklich löschen?`)) return;
+    if (!confirm(t("admin.delete_confirm", { name: el.dataset.name }))) return;
     await api(`/api/admin/users/${el.dataset.user}`, { method: "DELETE" });
     await renderAdmin();
   },
@@ -873,7 +954,9 @@ document.addEventListener("submit", async (event) => {
 
 document.addEventListener("change", (event) => {
   const el = event.target;
-  if (el.dataset.change === "select-inverter") {
+  if (el.dataset.change === "language") {
+    setLanguage(el.value).then(() => (state.me ? render() : renderLogin(state.loginMode)));
+  } else if (el.dataset.change === "select-inverter") {
     state.sn = el.value;
     state.snap = null;
     localStorage.setItem("rect.sn", state.sn);

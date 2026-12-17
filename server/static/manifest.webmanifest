@@ -1,8 +1,7 @@
 {
   "name": "ReCT",
   "short_name": "ReCT",
-  "description": "Live-Werte und Verlauf deiner PV-Anlage",
-  "lang": "de",
+  "description": "Live values and history of your PV system",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

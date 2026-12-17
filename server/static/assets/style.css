@@ -98,6 +98,9 @@ h2 { font-size: 16px; }
   cursor: pointer;
 }
 .menu-item:hover { background: var(--bg); }
+.menu-lang { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.menu-lang select, .login-lang select { width: auto; margin: 0; padding: 4px 8px; }
+.login-lang { margin-top: 12px; }
 
 .tabs {
   display: flex;
@@ -273,6 +276,7 @@ label.check { display: flex; align-items: center; gap: 8px; color: var(--text); 
 .banner { border-radius: 10px; padding: 10px 14px; margin-bottom: 12px; color: #fff; font-size: 14px; }
 .banner.warn { background: var(--warn); }
 .banner.danger { background: var(--danger); }
+.fault-list { margin: 6px 0 0; padding-left: 18px; }
 
 .tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .tile { background: var(--bg); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; }

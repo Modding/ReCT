@@ -245,7 +245,11 @@ class Inverter:
         for field in range(4):
             entry = self.values.get(f"fault[{field}].flt")
             if entry and isinstance(entry[0], int) and entry[0]:
-                active += [{"field": field, "bit": bit} for bit in range(32) if entry[0] >> bit & 1]
+                active += [
+                    {"field": field, "bit": bit, "code": field * 32 + bit}
+                    for bit in range(32)
+                    if entry[0] >> bit & 1
+                ]
         return active
 
     # -- 5-minute buckets -------------------------------------------------

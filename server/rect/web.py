@@ -45,10 +45,12 @@ mimetypes.add_type("application/manifest+json", ".webmanifest")
 
 
 class ApiError(Exception):
-    def __init__(self, status: int, message: str):
-        super().__init__(message)
+    """An API error; `code` is translated by the web app (errors.<code> in the language files)."""
+
+    def __init__(self, status: int, code: str):
+        super().__init__(code)
         self.status = status
-        self.message = message
+        self.code = code
 
 
 @web.middleware
@@ -59,7 +61,7 @@ async def middleware(request: web.Request, handler):
     try:
         response = await handler(request)
     except ApiError as exc:
-        response = web.json_response({"error": exc.message}, status=exc.status)
+        response = web.json_response({"error": exc.code}, status=exc.status)
     if not response.prepared:
         headers = response.headers
         headers.setdefault("X-Content-Type-Options", "nosniff")
@@ -77,9 +79,9 @@ async def read_json(request: web.Request) -> dict:
     try:
         data = await request.json()
     except ValueError:
-        raise ApiError(400, "Ungültige Anfrage") from None
+        raise ApiError(400, "invalid_request") from None
     if not isinstance(data, dict):
-        raise ApiError(400, "Ungültige Anfrage")
+        raise ApiError(400, "invalid_request")
     return data
 
 
@@ -104,13 +106,13 @@ async def verify_password(password: str, stored: str) -> bool:
 
 def check_new_password(password) -> str:
     if not isinstance(password, str) or not MIN_PASSWORD_LEN <= len(password) <= MAX_PASSWORD_LEN:
-        raise ApiError(400, f"Passwort muss mindestens {MIN_PASSWORD_LEN} Zeichen lang sein")
+        raise ApiError(400, "password_too_short")
     return password
 
 
 def check_username(username: str) -> str:
     if not USERNAME_RE.match(username):
-        raise ApiError(400, "Benutzername: 3 bis 64 Zeichen, nur Buchstaben, Ziffern und . _ - @")
+        raise ApiError(400, "username_invalid")
     return username
 
 
@@ -128,14 +130,14 @@ def current_user(request: web.Request):
 def require_user(request: web.Request):
     user = current_user(request)
     if user is None:
-        raise ApiError(401, "Nicht angemeldet")
+        raise ApiError(401, "not_logged_in")
     return user
 
 
 def require_admin(request: web.Request):
     user = require_user(request)
     if not user["is_admin"]:
-        raise ApiError(403, "Nur für Admins")
+        raise ApiError(403, "admin_only")
     return user
 
 
@@ -156,7 +158,7 @@ def inverter_for(request: web.Request, user) -> Inverter:
     linked = db.one("SELECT 1 FROM user_inverters WHERE user_id = ? AND sn = ?", user["id"], sn)
     inv = request.app[HUB].get(sn) if (linked or user["is_admin"]) else None
     if inv is None:
-        raise ApiError(404, "Anlage nicht gefunden")
+        raise ApiError(404, "inverter_not_found")
     return inv
 
 
@@ -188,12 +190,12 @@ async def login(request: web.Request) -> web.Response:
     password = data.get("password") if isinstance(data.get("password"), str) else ""
     key = username.lower()
     if login_limiter.blocked(key):
-        raise ApiError(429, "Zu viele Fehlversuche. Bitte in einigen Minuten erneut versuchen.")
+        raise ApiError(429, "too_many_attempts")
     row = request.app[DB].one("SELECT id, password_hash FROM users WHERE username = ?", username)
     valid = await verify_password(password, row["password_hash"] if row else auth.DUMMY_HASH)
     if row is None or not valid:
         login_limiter.fail(key)
-        raise ApiError(401, "Benutzername oder Passwort falsch")
+        raise ApiError(401, "login_failed")
     login_limiter.reset(key)
     if auth.needs_rehash(row["password_hash"]):
         request.app[DB].run(
@@ -206,13 +208,13 @@ async def login(request: web.Request) -> web.Response:
 
 async def register(request: web.Request) -> web.Response:
     if not config.ALLOW_REGISTRATION:
-        raise ApiError(403, "Registrierung ist deaktiviert")
+        raise ApiError(403, "registration_disabled")
     data = await read_json(request)
     username = check_username(text(data, "username"))
     password = check_new_password(data.get("password"))
     db = request.app[DB]
     if db.one("SELECT 1 FROM users WHERE username = ?", username):
-        raise ApiError(409, "Benutzername ist vergeben")
+        raise ApiError(409, "username_taken")
     cursor = db.run(
         "INSERT INTO users (username, password_hash, is_admin, created_at) VALUES (?, ?, 0, ?)",
         username, await hash_password(password), int(time.time()),
@@ -250,7 +252,7 @@ async def change_password(request: web.Request) -> web.Response:
     db = request.app[DB]
     row = db.one("SELECT password_hash FROM users WHERE id = ?", user["id"])
     if not await verify_password(current, row["password_hash"]):
-        raise ApiError(400, "Aktuelles Passwort ist falsch")
+        raise ApiError(400, "wrong_current_password")
     db.run("UPDATE users SET password_hash = ? WHERE id = ?", await hash_password(new), user["id"])
     token = request.cookies.get(COOKIE, "")
     db.run("DELETE FROM sessions WHERE user_id = ? AND token_hash != ?", user["id"], auth.token_hash(token))
@@ -261,7 +263,7 @@ async def pair(request: web.Request) -> web.Response:
     user = require_user(request)
     key = f"pair:{user['id']}"
     if pair_limiter.blocked(key):
-        raise ApiError(429, "Zu viele Fehlversuche. Bitte später erneut versuchen.")
+        raise ApiError(429, "too_many_attempts")
     data = await read_json(request)
     sn = text(data, "inverter_sn").upper()
     battery_sn = text(data, "battery_sn").upper()
@@ -269,21 +271,13 @@ async def pair(request: web.Request) -> web.Response:
     # Any battery serial the inverter ever reported counts; the module order changes on restarts.
     if inv is None or battery_sn not in inv.battery_serials:
         pair_limiter.fail(key)
-        raise ApiError(
-            400,
-            "Die Seriennummern passen zu keiner bekannten Anlage mit Batterie. "
-            "Die Anlage muss schon mit dem Server verbunden sein. "
-            "Anlagen ohne Batterie weist der Admin zu.",
-        )
+        raise ApiError(400, "pair_failed")
     pair_limiter.reset(key)
     db = request.app[DB]
     linked = db.one("SELECT 1 FROM user_inverters WHERE user_id = ? AND sn = ?", user["id"], inv.sn)
     # Self-pairing only claims an inverter without owner. Spoofed serials cannot take over an owned one.
     if not linked and db.one("SELECT 1 FROM user_inverters WHERE sn = ?", inv.sn):
-        raise ApiError(
-            409,
-            "Diese Anlage gehört schon jemandem. Bitte den Besitzer, sie mit dir zu teilen, oder wende dich an den Admin.",
-        )
+        raise ApiError(409, "inverter_owned")
     db.run("INSERT OR IGNORE INTO user_inverters (user_id, sn) VALUES (?, ?)", user["id"], inv.sn)
     return web.json_response({"ok": True, "sn": inv.sn})
 
@@ -310,7 +304,7 @@ async def share(request: web.Request) -> web.Response:
     db = request.app[DB]
     target = db.one("SELECT id FROM users WHERE username = ?", username)
     if target is None:
-        raise ApiError(404, "Benutzer nicht gefunden")
+        raise ApiError(404, "user_not_found")
     db.run("INSERT OR IGNORE INTO user_inverters (user_id, sn) VALUES (?, ?)", target["id"], inv.sn)
     return web.json_response({"ok": True})
 
@@ -417,7 +411,7 @@ async def admin_create_user(request: web.Request) -> web.Response:
     password = check_new_password(data.get("password"))
     db = request.app[DB]
     if db.one("SELECT 1 FROM users WHERE username = ?", username):
-        raise ApiError(409, "Benutzername ist vergeben")
+        raise ApiError(409, "username_taken")
     db.run(
         "INSERT INTO users (username, password_hash, is_admin, created_at) VALUES (?, ?, ?, ?)",
         username, await hash_password(password), 1 if data.get("is_admin") is True else 0, int(time.time()),
@@ -429,7 +423,7 @@ async def admin_delete_user(request: web.Request) -> web.Response:
     admin = require_admin(request)
     user_id = int(request.match_info["user_id"])
     if user_id == admin["id"]:
-        raise ApiError(400, "Das eigene Konto kann nicht gelöscht werden")
+        raise ApiError(400, "cannot_delete_self")
     request.app[DB].run("DELETE FROM users WHERE id = ?", user_id)
     return web.json_response({"ok": True})
 
@@ -440,7 +434,7 @@ async def admin_reset_password(request: web.Request) -> web.Response:
     password = check_new_password((await read_json(request)).get("password"))
     db = request.app[DB]
     if db.one("SELECT 1 FROM users WHERE id = ?", user_id) is None:
-        raise ApiError(404, "Benutzer nicht gefunden")
+        raise ApiError(404, "user_not_found")
     db.run("UPDATE users SET password_hash = ? WHERE id = ?", await hash_password(password), user_id)
     db.run("DELETE FROM sessions WHERE user_id = ?", user_id)
     return web.json_response({"ok": True})
@@ -467,9 +461,9 @@ async def admin_link(request: web.Request) -> web.Response:
     user_id, sn = data.get("user_id"), text(data, "sn")
     db = request.app[DB]
     if not isinstance(user_id, int) or db.one("SELECT 1 FROM users WHERE id = ?", user_id) is None:
-        raise ApiError(404, "Benutzer nicht gefunden")
+        raise ApiError(404, "user_not_found")
     if request.app[HUB].get(sn) is None:
-        raise ApiError(404, "Anlage nicht gefunden")
+        raise ApiError(404, "inverter_not_found")
     db.run("INSERT OR IGNORE INTO user_inverters (user_id, sn) VALUES (?, ?)", user_id, sn)
     return web.json_response({"ok": True})
 
