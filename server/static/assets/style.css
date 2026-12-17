@@ -98,7 +98,12 @@ h2 { font-size: 16px; }
   cursor: pointer;
 }
 .menu-item:hover { background: var(--bg); }
-.footer-tools { display: flex; align-items: center; justify-content: center; gap: 12px; margin-top: 10px; }
+.footer-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 12px; margin-top: 10px; }
+.footer-tools a { color: inherit; }
+textarea { display: block; width: 100%; margin-top: 4px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--card); font: 13px/1.4 ui-monospace, monospace; color: inherit; resize: vertical; }
+.legal { line-height: 1.5; overflow-wrap: anywhere; }
+.legal h1, .legal h2, .legal h3 { margin-top: 1.2em; }
 .footer-tools select { width: auto; margin: 0; padding: 4px 8px; font-size: 13px; }
 .version { font-size: 11px; opacity: 0.7; }
 

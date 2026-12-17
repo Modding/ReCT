@@ -165,6 +165,16 @@
     "online": "ONLINE",
     "offline": "OFFLINE"
   },
+  "legal": {
+    "title": "Impressum und Datenschutz",
+    "help": "Erscheinen als Links unten auf jeder Seite, auch vor der Anmeldung. Trage entweder einen Link zu einer externen Seite ein oder den Text als HTML. Ein Link hat Vorrang vor HTML; beides leer blendet den Eintrag aus. Skripte im HTML werden nicht ausgeführt.",
+    "imprint": "Impressum",
+    "privacy": "Datenschutz",
+    "url": "Link zu einer externen Seite",
+    "html": "Oder: Inhalt als HTML",
+    "save": "Speichern",
+    "saved": "Gespeichert"
+  },
   "errors": {
     "unknown": "Fehler {status}",
     "network": "Keine Verbindung zum Server",
@@ -183,7 +193,9 @@
     "pair_failed": "Die Seriennummern passen zu keiner bekannten Anlage mit Batterie. Die Anlage muss schon mit dem Server verbunden sein. Anlagen ohne Batterie weist der Admin zu.",
     "inverter_owned": "Diese Anlage gehört schon jemandem. Bitte den Besitzer, sie mit dir zu teilen, oder wende dich an den Admin.",
     "user_not_found": "Benutzer nicht gefunden",
-    "cannot_delete_self": "Das eigene Konto kann nicht gelöscht werden"
+    "cannot_delete_self": "Das eigene Konto kann nicht gelöscht werden",
+    "invalid_url": "Der Link muss mit http:// oder https:// beginnen",
+    "legal_too_long": "Der Text ist zu lang (höchstens 50.000 Zeichen)"
   },
   "faults": {
     "label": "Fehler {code}: {text}",

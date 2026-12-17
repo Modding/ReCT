@@ -70,6 +70,12 @@ CREATE TABLE IF NOT EXISTS daily (
     discharge_wh REAL,
     PRIMARY KEY (sn, day)
 ) WITHOUT ROWID;
+
+-- Instance settings edited by the admin, e.g. the legal pages.
+CREATE TABLE IF NOT EXISTS settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+) WITHOUT ROWID;
 """
 
 

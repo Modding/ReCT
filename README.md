@@ -1,115 +1,130 @@
 # ReCT
 
-Freier Ersatz für das abgeschaltete Hersteller-Portal von RCT-Power-Wechselrichtern:
-Der Wechselrichter verbindet sich mit deinem eigenen Server, die Weboberfläche zeigt
-Livewerte und Verlauf. Installierbar als Web-App auf dem Handy.
+**English** · [Deutsch](README.de.md)
 
-> **Community-Open-Source-Projekt, keinerlei Haftung.**
-> ReCT ist ein unabhängiges, nicht kommerzielles Community-Projekt und steht in keiner
-> Verbindung zur RCT Power GmbH. Alle Marken gehören ihren Inhabern.
-> Die Nutzung erfolgt ausschließlich auf eigene Gefahr. Die Autoren übernehmen – soweit
-> gesetzlich zulässig – keinerlei Haftung und Gewährleistung, insbesondere nicht für
-> Schäden an Wechselrichter, Batterie oder Hausinstallation, für Ertragsausfall, falsche
-> Messwerte oder Datenverlust. Das Umstellen des Wechselrichters schreibt Werte in das
-> Gerät und geschieht allein in deiner Verantwortung.
->
-> *Community open-source project, no liability: ReCT is not affiliated with RCT Power GmbH.
-> Use at your own risk, without any warranty or liability to the extent permitted by law.*
+Free replacement for the discontinued manufacturer portal of RCT Power inverters:
+the inverter connects to your own server, and the web interface shows live values and
+history. Installable as a web app on your phone, in English and German.
 
-## Aufbau
+> **Community open-source project, no liability.**
+> ReCT is an independent, non-commercial community project and is not affiliated with
+> RCT Power GmbH. All trademarks belong to their owners.
+> Use it entirely at your own risk. To the extent permitted by law, the authors accept no
+> liability and give no warranty of any kind, in particular not for damage to inverters,
+> batteries or the electrical installation, lost yield, wrong readings or data loss.
+> Redirecting the inverter writes values to the device and is solely your responsibility.
 
-Ein Container, ein Prozess, zwei Ports:
+## Architecture
 
-| Port | Zweck |
-|------|-------|
-| 8899 | Portal-Verbindung der Wechselrichter (rohes TCP, nicht über Cloudflare) |
-| 8021 | Weboberfläche und API (hinter HAProxy/Cloudflare) |
+One container, one process, two ports:
 
-Der Wechselrichter sendet seine Werte von selbst (alle ~20 s Livewerte, alle 5 min
-baut er die Verbindung neu auf). Der Server schreibt nie etwas auf den Wechselrichter.
+| Port | Purpose |
+|------|---------|
+| 8899 | Portal connection of the inverters (raw TCP, not through Cloudflare) |
+| 8021 | Web interface and API (behind HAProxy/Cloudflare) |
 
-Master/Slave-Anlagen: Nur der Master verbindet sich mit ReCT, wie beim alten Portal.
-Die Werte der Slaves (PV, Batterie, SOC) liefert der Master nicht von selbst; ReCT fragt
-sie alle 20 s per `READ` über dieselbe Verbindung ab (`net.n_slaves`, `net.slave_data`,
-`net.slave_p_total`, `net.soc_av`). Andere Befehle sendet ReCT nicht.
+The inverter sends its values on its own (live values about every 20 s; it reconnects
+every 5 minutes). The server never writes anything to the inverter.
 
-Gespeichert wird wenig:
+Master/slave systems: only the master connects to ReCT, as with the old portal. The master
+does not push the values of its slaves (PV, battery, SOC); ReCT reads them every 20 s with
+`READ` over the same connection (`net.n_slaves`, `net.slave_data`, `net.slave_p_total`,
+`net.soc_av`). ReCT sends no other commands.
 
-- Livewerte nur im Speicher.
-- 5-Minuten-Mittel (PV je String, Extern/S0, Verbrauch, Netz, Batterie, SOC), Standard 365 Tage.
-- Tageswerte (Erzeugung, Verbrauch, Bezug, Einspeisung, Batterie) unbegrenzt.
-- Keine Rohdaten. `wifi.*` (enthält u. a. das WLAN-Passwort) wird verworfen.
+Little is stored:
 
-Etwa 30 KB pro Anlage und Tag, rund 10 MB pro Anlage und Jahr (SQLite im Volume `rect-data`).
+- Live values in memory only.
+- 5-minute means (PV per string, external/S0, consumption, grid, battery, SOC), 365 days by default.
+- Day totals (generation, consumption, import, export, battery) without limit.
+- No raw data. `wifi.*` (which includes the WLAN password) is discarded.
+
+About 30 KB per system and day, roughly 10 MB per system and year (SQLite in the `rect-data` volume).
 
 ## Start
 
 ```sh
-cp .env.example .env      # ADMIN_PASSWORD setzen
+cp .env.example .env      # set ADMIN_PASSWORD
 docker compose up -d --build
 docker compose logs -f rect
 ```
 
-Beim ersten Start legt ReCT das Admin-Konto aus `.env` an. Danach `ADMIN_PASSWORD`
-in `.env` wieder leeren: Das Passwort steht dort im Klartext und wird nicht mehr gebraucht.
+On the first start ReCT creates the admin account from `.env`. Empty `ADMIN_PASSWORD`
+in `.env` afterwards: it is stored there in plain text and no longer needed.
 
-## Wechselrichter umstellen
+## Update
 
-Der Wechselrichter muss als Portal-Server den Hostnamen deines Servers (Port 8899)
-eingetragen haben (`wifi.server_ip`). Dieser Hostname darf **nicht** über Cloudflare
-laufen (DNS only), weil Cloudflare kein rohes TCP auf 8899 durchreicht.
+```sh
+git pull --ff-only && docker compose up -d --build && docker image prune -f
+```
 
-Die Hersteller-App übernimmt eine geänderte Portal-Adresse nicht zuverlässig. Deshalb gibt es
-`tools/redirect.py`. Es läuft auf einem Rechner im selben Netz wie der Wechselrichter
-(bei Master/Slave-Anlagen nur der **Master**) und braucht Python 3.9 oder neuer:
+`docker image prune -f` removes old images; otherwise every build leaves another one behind.
+The installed web app loads the new version the next time it is opened.
+
+## Redirecting the inverter
+
+The inverter must have the host name of your server (port 8899) set as its portal server
+(`wifi.server_ip`). This host name must **not** go through Cloudflare (DNS only), because
+Cloudflare does not pass raw TCP on port 8899.
+
+The manufacturer's app does not reliably take over a changed portal address, so there is
+`tools/redirect.py`. Run it on a computer in the same network as the inverter (in
+master/slave systems only the **master**). It needs Python 3.9 or newer:
 
 ```sh
 pip install -r tools/requirements.txt
-python tools/redirect.py 192.168.1.50 --show                         # nur lesen
-python tools/redirect.py 192.168.1.50 --server rect.example.org      # umstellen
-python tools/redirect.py 192.168.1.50 --restore rect-backup-....json # zurück
+python tools/redirect.py 192.168.1.50 --show                         # read only
+python tools/redirect.py 192.168.1.50 --server rect.example.org      # redirect
+python tools/redirect.py 192.168.1.50 --restore rect-backup-....json # undo
 ```
 
-Das Tool zeigt die aktuellen Werte, fragt vor dem Schreiben nach und sichert die alten Werte
-in einer Datei `rect-backup-<Seriennummer>-<Zeit>.json`. Es schreibt ausschließlich
-`wifi.server_ip`, `wifi.server_port` und `wifi.connect_to_server` und liest sie danach zurück.
+The tool shows the current values, asks before writing and saves the old values to a file
+`rect-backup-<serial>-<time>.json`. It writes only `wifi.server_ip`, `wifi.server_port` and
+`wifi.connect_to_server` and reads them back afterwards.
 
-**Danach unbedingt:** In der Hersteller-App die Netzwerkeinstellungen des Wechselrichters
-öffnen und einmal unverändert speichern (die App meldet Schreiben und Flashen). Erst dann
-sind die Werte dauerhaft; sonst kehrt nach einem Neustart die alte Adresse zurück. Wenige
-Minuten später meldet das Server-Log `new inverter <Seriennummer>`.
+**Then, without fail:** open the network settings of the inverter in the manufacturer's app
+and save them once without changes (the app reports writing and flashing). Only then are
+the values permanent; otherwise the old address returns after a restart. A few minutes
+later the server log shows `new inverter <serial>`.
 
-## Anlage koppeln
+## Pairing a system
 
-- Nutzer koppeln eine Anlage selbst mit der Seriennummer des Wechselrichters **und** einer
-  beliebigen Batterie-Seriennummer (BMS oder Modul). Die Reihenfolge der Module ändert sich
-  bei jedem Neustart, deshalb zählt jede Batterie-Seriennummer, die die Anlage je gemeldet hat.
-  Die Anlage muss dafür schon mit dem Server verbunden sein.
-- Selbst koppeln geht nur, solange die Anlage noch niemandem gehört. Danach geben
-  Besitzer sie unter „Anlage teilen“ für weitere Konten frei (z. B. Familie), oder der Admin
-  weist sie zu. So kann niemand mit gefälschten Seriennummern eine vergebene Anlage übernehmen.
-- Anlagen ohne Batterie weist der Admin unter „Verwaltung“ zu.
-- Eigene Registrierung: `ALLOW_REGISTRATION=true`.
+- Users pair a system themselves with the serial number of the inverter **and** any battery
+  serial number (BMS or module). The module order changes on every restart, so every battery
+  serial number the system has ever reported counts. The system must already be connected
+  to the server.
+- Self-pairing only works while the system has no owner. After that, owners share it with
+  other accounts under "Share system" (e.g. family), or the admin assigns it. This way nobody
+  can take over an owned system with spoofed serial numbers.
+- Systems without a battery are assigned by the admin under "Administration".
+- Self-registration: `ALLOW_REGISTRATION=true`.
 
-## Sicherheit
+## Legal notice and privacy policy
 
-- Passwörter: scrypt (N=2^17, r=8, p=1) mit eigenem Salt je Passwort. Ältere Hashes werden
-  beim nächsten Login neu berechnet.
-- Sessions: zufälliges 256-Bit-Token, in der Datenbank nur als SHA-256; Cookie `HttpOnly`,
-  `Secure`, `SameSite=Lax`.
-- Fehlversuche bei Login und Koppeln werden begrenzt, Port 8899 nimmt höchstens
-  10 Verbindungen pro IP an.
+Running an instance for other people usually requires a legal notice (Impressum) and a
+privacy policy in Germany. The admin enters both under "Administration": either as a link
+to an external page or as HTML that ReCT serves at `/legal/imprint` and `/legal/privacy`.
+The links appear at the bottom of every page, also before sign-in. The Content Security
+Policy blocks scripts in the HTML.
 
-## HAProxy und Cloudflare
+## Security
 
-Weboberfläche unter eigenem Hostnamen, z. B. `rect.example.de`, in Cloudflare
-„Proxied“, SSL-Modus „Full (strict)“ mit Origin-Zertifikat in HAProxy:
+- Passwords: scrypt (N=2^17, r=8, p=1) with a salt per password. Older hashes are
+  recomputed on the next sign-in.
+- Sessions: random 256-bit token, stored only as SHA-256; cookie `HttpOnly`, `Secure`,
+  `SameSite=Lax`.
+- Failed sign-in and pairing attempts are rate-limited; port 8899 accepts at most
+  10 connections per IP.
+
+## HAProxy and Cloudflare
+
+Web interface under its own host name, e.g. `rect.example.org`, "Proxied" in Cloudflare,
+SSL mode "Full (strict)" with an origin certificate in HAProxy:
 
 ```haproxy
 frontend https_in
     mode http
     bind :443 ssl crt /etc/haproxy/certs/
-    use_backend rect_web if { hdr(host) -i rect.example.de }
+    use_backend rect_web if { hdr(host) -i rect.example.org }
 
 backend rect_web
     mode http
@@ -118,41 +133,49 @@ backend rect_web
     server rect 127.0.0.1:8021
 ```
 
-In Cloudflare für diesen Hostnamen **Rocket Loader** und **Email Address Obfuscation**
-ausschalten: Sie fügen Skripte ein, die die Content-Security-Policy blockiert.
+Turn off **Rocket Loader** and **Email Address Obfuscation** in Cloudflare for this host
+name: they inject scripts that the Content Security Policy blocks.
 
-## Vorzeichen
+## Signs
 
-Aus Mitschnitten abgeleitet, bitte mit der Hersteller-App gegenprüfen:
+| Value | Meaning |
+|-------|---------|
+| `g_sync.p_ac_grid_sum_lp` | + import, − export |
+| `g_sync.p_acc_lp` | + battery discharging, − charging |
+| `g_sync.p_ac_load_sum_lp` + `io_board.s0_external_power` | house consumption |
 
-| Wert | Bedeutung |
-|------|-----------|
-| `g_sync.p_ac_grid_sum_lp` | + Bezug, − Einspeisung |
-| `g_sync.p_acc_lp` | + Batterie entlädt, − lädt |
-| `g_sync.p_ac_load_sum_lp` + `io_board.s0_external_power` | Hausverbrauch |
+## Known limits
 
-## Bekannte Grenzen
+- The protocol has no authentication. Anyone who knows serial numbers can send data for
+  someone else's system to the server.
+- Faults arrive as 128 bits in `fault[0..3].flt`; fault number = field × 32 + bit. The
+  descriptions come from the community documentation of
+  [rctclient](https://rctclient.readthedocs.io/en/latest/inverter_faults.html), not from the
+  manufacturer, and may differ between firmware versions.
 
-- Das Protokoll hat keine Authentifizierung. Wer Seriennummern kennt, kann Daten für
-  eine fremde Anlage an den Server schicken.
-- Fehler kommen als 128 Bit in `fault[0..3].flt`; Fehlernummer = Feld × 32 + Bit. Die
-  Klartexte stammen aus der Community-Doku von
-  [rctclient](https://rctclient.readthedocs.io/en/latest/inverter_faults.html), nicht vom
-  Hersteller, und können je nach Firmware abweichen.
+## Languages
 
-## Sprachen
+All texts of the web interface live in `server/static/assets/i18n/`: one JSON file per
+language (`de.json`, `en.json`) plus `index.json` with the list for the language selector.
+To add a language, copy `en.json`, e.g. to `fr.json`, translate it and add it to
+`index.json` (`"fr": "Français"`). Missing keys fall back to English. The language is
+selected at the bottom of every page; without a choice the browser language applies. The
+version (`ReCT <hash>`) is shown there too: the server computes it from the files at start
+and appends it to all links, so after an update no browser, phone or Cloudflare cache
+serves old files.
 
-Alle Texte der Weboberfläche liegen in `server/static/assets/i18n/`: eine JSON-Datei je
-Sprache (`de.json`, `en.json`), dazu `index.json` mit der Liste für die Sprachauswahl.
-Neue Sprache: `en.json` kopieren, z. B. als `fr.json`, übersetzen und in `index.json`
-eintragen (`"fr": "Français"`). Fehlende Schlüssel fallen auf Englisch zurück. Die
-Sprache wählt man unten auf jeder Seite; ohne Auswahl gilt die Browsersprache. Dort steht
-auch die Version (`ReCT <hash>`): Der Server berechnet sie beim Start aus den Dateien und
-hängt sie an alle Links, damit nach einem Update kein Browser, Handy oder Cloudflare-Cache
-alte Dateien ausliefert.
+## Tests
 
-## Lizenz
+```sh
+pip install -r server/requirements.txt
+python server/tests/smoke_test.py   # server: frames, API, pairing, language files
+python tools/redirect_test.py       # redirect tool against a fake inverter
+```
 
-[AGPL-3.0](LICENSE). Wer ReCT verändert und als Dienst für andere betreibt, muss den
-geänderten Quelltext ebenfalls veröffentlichen. ReCT nutzt
+GitHub Actions runs both on every push and builds the Docker image.
+
+## License
+
+[AGPL-3.0](LICENSE). Anyone who modifies ReCT and runs it as a service for others must
+publish the modified source code as well. ReCT uses
 [rctclient](https://github.com/svalouch/python-rctclient) (GPL-3.0).

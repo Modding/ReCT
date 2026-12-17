@@ -86,7 +86,12 @@ function languageSelect() {
 }
 
 function footerTools() {
-  return `<span class="footer-tools">${languageSelect()}<span class="version">ReCT ${esc(VERSION)}</span></span>`;
+  const legal = state.config.legal || {};
+  const links = ["imprint", "privacy"]
+    .filter((kind) => legal[kind])
+    .map((kind) => `<a href="${esc(legal[kind])}" target="_blank" rel="noopener">${t(`legal.${kind}`)}</a>`)
+    .join("");
+  return `<span class="footer-tools">${links}${languageSelect()}<span class="version">ReCT ${esc(VERSION)}</span></span>`;
 }
 
 function faultText(fault) {
@@ -786,7 +791,7 @@ function renderPassword() {
 
 async function renderAdmin() {
   content().innerHTML = `<section class="card muted center">${t("common.loading")}</section>`;
-  const [users, inverters] = await Promise.all([api("/api/admin/users"), api("/api/admin/inverters")]);
+  const [users, inverters, legal] = await Promise.all([api("/api/admin/users"), api("/api/admin/inverters"), api("/api/admin/legal")]);
   if (state.view !== "admin") return;
   const label = (sn) => {
     const inv = inverters.find((i) => i.sn === sn);
@@ -841,6 +846,21 @@ async function renderAdmin() {
             )
             .join("")}</table>`
         : `<p class="muted">${t("admin.none_connected")}</p>`}
+    </section>
+    <section class="card">
+      <h2>${t("legal.title")}</h2>
+      <p class="muted hint">${t("legal.help")}</p>
+      <form data-form="admin-legal">
+        ${["imprint", "privacy"]
+          .map(
+            (kind) => `
+          <h3>${t(`legal.${kind}`)}</h3>
+          <label>${t("legal.url")}<input name="${kind}_url" type="url" value="${esc(legal[`${kind}_url`])}" placeholder="https://"></label>
+          <label>${t("legal.html")}<textarea name="${kind}_html" rows="6" maxlength="50000">${esc(legal[`${kind}_html`])}</textarea></label>`
+          )
+          .join("")}
+        <button class="btn primary" type="submit">${t("legal.save")}</button>
+      </form>
     </section>`;
 }
 
@@ -871,6 +891,12 @@ const forms = {
     await api("/api/me/password", { method: "POST", body: { current: data.current, new: data.new } });
     toast(t("password.done"));
     setView("live");
+  },
+  async "admin-legal"(data) {
+    const res = await api("/api/admin/legal", { method: "POST", body: data });
+    state.config.legal = res.legal;
+    toast(t("legal.saved"));
+    render();
   },
   async "admin-create"(data, form) {
     await api("/api/admin/users", {

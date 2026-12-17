@@ -165,6 +165,16 @@
     "online": "ONLINE",
     "offline": "OFFLINE"
   },
+  "legal": {
+    "title": "Legal notice and privacy policy",
+    "help": "Shown as links at the bottom of every page, also before sign-in. Enter either a link to an external page or the text as HTML. A link wins over HTML; leave both empty to hide the entry. Scripts in the HTML do not run.",
+    "imprint": "Legal notice",
+    "privacy": "Privacy policy",
+    "url": "Link to an external page",
+    "html": "Or: content as HTML",
+    "save": "Save",
+    "saved": "Saved"
+  },
   "errors": {
     "unknown": "Error {status}",
     "network": "No connection to the server",
@@ -183,7 +193,9 @@
     "pair_failed": "The serial numbers do not match a known system with battery. The system must already be connected to the server. Systems without a battery are assigned by the admin.",
     "inverter_owned": "This system already has an owner. Ask the owner to share it with you, or contact the admin.",
     "user_not_found": "User not found",
-    "cannot_delete_self": "You cannot delete your own account"
+    "cannot_delete_self": "You cannot delete your own account",
+    "invalid_url": "The link must start with http:// or https://",
+    "legal_too_long": "The text is too long (at most 50,000 characters)"
   },
   "faults": {
     "label": "Fault {code}: {text}",

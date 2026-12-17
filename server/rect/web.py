@@ -28,6 +28,9 @@ SESSION_TTL_S = 30 * 86400
 KEEPALIVE_S = 20  # below the 100 s idle timeout of Cloudflare
 USERNAME_RE = re.compile(r"^[A-Za-z0-9_.@-]{3,64}$")
 MONTH_RE = re.compile(r"^\d{4}-\d{2}$")
+LEGAL_KINDS = ("imprint", "privacy")
+MAX_LEGAL_HTML = 50_000
+URL_RE = re.compile(r"^https?://[^\s<>\"']{3,500}$")
 MIN_PASSWORD_LEN = 8
 MAX_PASSWORD_LEN = 256
 CSP = (
@@ -195,8 +198,45 @@ async def manifest(request: web.Request) -> web.FileResponse:
 # -- account ----------------------------------------------------------------
 
 
+def get_setting(db: Database, key: str) -> str:
+    row = db.one("SELECT value FROM settings WHERE key = ?", key)
+    return row["value"] if row else ""
+
+
+def legal_links(db: Database) -> dict:
+    """Where the footer links point: an external URL, the built-in page, or nowhere."""
+    links = {}
+    for kind in LEGAL_KINDS:
+        url = get_setting(db, f"legal.{kind}.url")
+        if url:
+            links[kind] = url
+        elif get_setting(db, f"legal.{kind}.html"):
+            links[kind] = f"/legal/{kind}"
+    return links
+
+
 async def get_config(request: web.Request) -> web.Response:
-    return web.json_response({"allow_registration": config.ALLOW_REGISTRATION})
+    return web.json_response(
+        {"allow_registration": config.ALLOW_REGISTRATION, "legal": legal_links(request.app[DB])}
+    )
+
+
+async def legal_page(request: web.Request) -> web.Response:
+    """Imprint or privacy policy as entered by the admin. Public: required without login.
+    The HTML comes from the admin; the CSP blocks scripts and inline styles in it."""
+    kind = request.match_info["kind"]
+    content = get_setting(request.app[DB], f"legal.{kind}.html") if kind in LEGAL_KINDS else ""
+    if not content:
+        raise web.HTTPNotFound()
+    page = (
+        "<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n"
+        "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
+        "<meta name=\"robots\" content=\"noindex\">\n<title>ReCT</title>\n"
+        f"<link rel=\"stylesheet\" href=\"/assets/style.css?v={VERSION}\">\n"
+        f"</head>\n<body>\n<main class=\"content\"><article class=\"card legal\">\n{content}\n"
+        "</article></main>\n</body>\n</html>\n"
+    )
+    return web.Response(text=page, content_type="text/html")
 
 
 async def login(request: web.Request) -> web.Response:
@@ -483,6 +523,35 @@ async def admin_link(request: web.Request) -> web.Response:
     return web.json_response({"ok": True})
 
 
+async def admin_get_legal(request: web.Request) -> web.Response:
+    require_admin(request)
+    db = request.app[DB]
+    return web.json_response(
+        {f"{kind}_{field}": get_setting(db, f"legal.{kind}.{field}") for kind in LEGAL_KINDS for field in ("url", "html")}
+    )
+
+
+async def admin_set_legal(request: web.Request) -> web.Response:
+    require_admin(request)
+    data = await read_json(request)
+    db = request.app[DB]
+    values = {}
+    for kind in LEGAL_KINDS:
+        url, html = text(data, f"{kind}_url"), text(data, f"{kind}_html")
+        if url and not URL_RE.match(url):
+            raise ApiError(400, "invalid_url")
+        if len(html) > MAX_LEGAL_HTML:
+            raise ApiError(400, "legal_too_long")
+        values[f"legal.{kind}.url"] = url
+        values[f"legal.{kind}.html"] = html
+    for key, value in values.items():
+        if value:
+            db.run("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", key, value)
+        else:
+            db.run("DELETE FROM settings WHERE key = ?", key)
+    return web.json_response({"ok": True, "legal": legal_links(db)})
+
+
 async def admin_unlink(request: web.Request) -> web.Response:
     require_admin(request)
     request.app[DB].run(
@@ -496,7 +565,7 @@ async def admin_unlink(request: web.Request) -> web.Response:
 
 
 def make_app(db: Database, hub: Hub) -> web.Application:
-    app = web.Application(middlewares=[middleware], client_max_size=64 * 1024)
+    app = web.Application(middlewares=[middleware], client_max_size=256 * 1024)
     app[DB] = db
     app[HUB] = hub
     r = app.router
@@ -504,6 +573,7 @@ def make_app(db: Database, hub: Hub) -> web.Application:
     r.add_get("/sw.js", versioned("sw.js", "text/javascript"))
     r.add_get("/manifest.webmanifest", manifest)
     r.add_static("/assets", STATIC_DIR / "assets")
+    r.add_get("/legal/{kind}", legal_page)
 
     r.add_get("/api/config", get_config)
     r.add_post("/api/login", login)
@@ -529,4 +599,6 @@ def make_app(db: Database, hub: Hub) -> web.Application:
     r.add_get("/api/admin/inverters", admin_inverters)
     r.add_post("/api/admin/links", admin_link)
     r.add_delete(r"/api/admin/links/{user_id:\d+}/{sn}", admin_unlink)
+    r.add_get("/api/admin/legal", admin_get_legal)
+    r.add_post("/api/admin/legal", admin_set_legal)
     return app

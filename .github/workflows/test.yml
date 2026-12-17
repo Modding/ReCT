@@ -1,0 +1,29 @@
+name: test
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: pip install -r server/requirements.txt
+      - name: Server test
+        run: python -B server/tests/smoke_test.py
+      - name: Redirect tool test
+        run: python -B tools/redirect_test.py
+      - name: JavaScript syntax
+        run: |
+          node --check server/static/assets/app.js
+          node --check server/static/sw.js
+      - name: Docker image builds
+        run: docker build -t rect-test server
