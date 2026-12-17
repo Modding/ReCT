@@ -143,12 +143,25 @@ async function api(path, { method = "GET", body } = {}) {
     options.headers["Content-Type"] = "application/json";
     options.body = JSON.stringify(body ?? {});
   }
-  let res;
+  const res = await send(path, options);
+  if (!res.ok) await raise(res, path);
   try {
-    res = await fetch(path, options);
+    return await res.json();
+  } catch {
+    return null; // no JSON body
+  }
+}
+
+async function send(path, options) {
+  try {
+    return await fetch(path, options);
   } catch {
     throw new Error(t("errors.network"));
   }
+}
+
+// Throws the error of a failed response; a 401 means the session is gone.
+async function raise(res, path) {
   let data = null;
   try {
     data = await res.json();
@@ -160,8 +173,23 @@ async function api(path, { method = "GET", body } = {}) {
     renderLogin();
     throw new Error(t("errors.session_expired"));
   }
-  if (!res.ok) throw new Error(errorText(data && data.error, res.status));
-  return data;
+  throw new Error(errorText(data && data.error, res.status));
+}
+
+// Fetches a file and saves it under the name the server gives.
+async function download(path) {
+  const res = await send(path, { credentials: "same-origin" });
+  if (!res.ok) await raise(res, path);
+  const blob = await res.blob();
+  const match = /filename="([^"]+)"/.exec(res.headers.get("Content-Disposition") || "");
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = match ? match[1] : "rect-export";
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 
 // The server sends error codes; their texts are errors.<code> in the language files.
@@ -306,6 +334,7 @@ function render() {
           ${state.sn ? item("share", t("menu.share")) : ""}
           ${item("password", t("menu.password"))}
           ${state.me.api || state.me.api_keys ? item("keys", t("menu.keys")) : ""}
+          ${state.me.export ? item("export", t("menu.export")) : ""}
           ${state.me.is_admin ? item("admin", t("menu.admin")) : ""}
           <button class="menu-item" data-action="logout">${t("menu.logout", { name: esc(state.me.username) })}</button>
         </nav>`
@@ -327,6 +356,7 @@ function renderView() {
     share: renderShare,
     password: renderPassword,
     keys: renderKeys,
+    export: renderExport,
     admin: renderAdmin,
   };
   if (!state.sn && LIVE_VIEWS.includes(state.view)) return renderEmpty();
@@ -876,18 +906,110 @@ GET ${esc(origin)}/api/v1/metrics</pre>
       : ""}`;
 }
 
+// Start and end date of a quick choice in the export form; "all" leaves the start open.
+function exportRange(preset) {
+  const today = localDate(new Date());
+  const ranges = {
+    today: [today, today],
+    month: [`${today.slice(0, 7)}-01`, today],
+    year: [`${today.slice(0, 4)}-01-01`, today],
+    all: ["", today],
+  };
+  return ranges[preset];
+}
+
+function renderExport() {
+  if (!state.me.export) return setView("live");
+  const inverters = state.me.inverters;
+  const label = (i) => (i.name ? `${i.name} (${i.sn})` : i.sn);
+  const [from, to] = exportRange("month");
+  const option = (value, key, selected = false) => `<option value="${value}"${selected ? " selected" : ""}>${t(key)}</option>`;
+  const sep = state.lang === "de" ? "semicolon" : "comma";
+  content().innerHTML = `
+    <section class="card">
+      <h2>${t("export.title")}</h2>
+      <p class="muted">${t("export.intro")}</p>
+      <form data-form="export">
+        <fieldset>
+          <legend>${t("export.inverters")}</legend>
+          <label class="check"><input name="all" type="checkbox" data-change="key-all" checked> ${t("export.all")}</label>
+          ${inverters.map((i) => `<label class="check"><input name="sn" type="checkbox" value="${esc(i.sn)}" disabled> ${esc(label(i))}</label>`).join("")}
+        </fieldset>
+        <fieldset>
+          <legend>${t("export.range")}</legend>
+          <label>${t("export.preset")}<select name="preset" data-change="export-preset">
+            ${["today", "month", "year", "all", "custom"].map((p) => option(p, `export.preset_${p}`, p === "month")).join("")}
+          </select></label>
+          <div class="row dates">
+            <label>${t("export.from")}<input name="from" type="date" value="${from}" data-change="export-date"></label>
+            <label>${t("export.to")}<input name="to" type="date" value="${to}" data-change="export-date"></label>
+          </div>
+        </fieldset>
+        <label>${t("export.resolution")}<select name="resolution">
+          ${["5min", "day", "month", "all"].map((r) => option(r, `export.res_${r}`, r === "day")).join("")}
+        </select></label>
+        <label>${t("export.format")}<select name="format" data-change="export-format">
+          ${["csv", "json", "xlsx", "ods", "influx"].map((f) => option(f, `export.fmt_${f}`)).join("")}
+        </select></label>
+        <label data-csv>${t("export.separator")}<select name="sep">
+          ${["semicolon", "comma"].map((v) => option(v, `export.sep_${v}`, v === sep)).join("")}
+        </select></label>
+        <button class="btn primary" type="submit">${t("export.download")}</button>
+      </form>
+    </section>
+    <section class="card">
+      <h2>${t("export.full_title")}</h2>
+      <p class="muted">${t("export.full_text")}</p>
+      <button class="btn" data-action="export-full">${t("export.full_button")}</button>
+    </section>
+    <p class="muted hint">${t("export.retention", { days: state.me.retention_days })}</p>`;
+}
+
+// Downloads an export; the button stays disabled while the server builds the file.
+async function runExport(params, button) {
+  button.disabled = true;
+  toast(t("export.preparing"));
+  try {
+    await download(`/api/export?${new URLSearchParams(params)}`);
+    toast(t("export.done"));
+  } finally {
+    button.disabled = false;
+  }
+}
+
 async function refreshKeysCount() {
   state.me = await api("/api/me");
 }
 
 async function renderAdmin() {
   content().innerHTML = `<section class="card muted center">${t("common.loading")}</section>`;
-  const [users, inverters, legal, apiSettings] = await Promise.all([
+  const [users, inverters, legal, apiSettings, exportSettings] = await Promise.all([
     api("/api/admin/users"),
     api("/api/admin/inverters"),
     api("/api/admin/legal"),
     api("/api/admin/api"),
+    api("/api/admin/export"),
   ]);
+  const modes = { api: apiSettings.mode, export: exportSettings.mode };
+  // Badge and grant button of a feature the admin enables per user ("selected").
+  const badge = (u, feature) =>
+    modes[feature] === "selected" && u[`${feature}_enabled`] ? ` <span class="badge ok">${t(`admin.${feature}_badge`)}</span>` : "";
+  const grant = (u, feature) =>
+    modes[feature] === "selected"
+      ? `<button class="btn small" data-action="admin-access" data-feature="${feature}" data-user="${u.id}" data-enabled="${u[`${feature}_enabled`] ? 0 : 1}">${t(u[`${feature}_enabled`] ? `admin.${feature}_revoke` : `admin.${feature}_grant`)}</button>`
+      : "";
+  const accessCard = (feature) => `
+    <section class="card">
+      <h2>${t(`admin.${feature}_title`)}</h2>
+      <p class="muted hint">${t(`admin.${feature}_help`)}</p>
+      <form data-form="admin-access">
+        <input type="hidden" name="feature" value="${feature}">
+        <label>${t("admin.access_mode")}<select name="mode">${["off", "all", "selected"]
+          .map((m) => `<option value="${m}"${modes[feature] === m ? " selected" : ""}>${t(`admin.access_mode_${m}`)}</option>`)
+          .join("")}</select></label>
+        <button class="btn primary" type="submit">${t("admin.access_save")}</button>
+      </form>
+    </section>`;
   if (state.view !== "admin") return;
   const label = (sn) => {
     const inv = inverters.find((i) => i.sn === sn);
@@ -902,9 +1024,7 @@ async function renderAdmin() {
         .map(
           (u) => `
         <div class="admin-user">
-          <div class="row"><strong>${esc(u.username)}</strong>${u.is_admin ? ` <span class="badge idle">${t("admin.admin_badge")}</span>` : ""}${
-            apiSettings.mode === "selected" && u.api_enabled ? ` <span class="badge ok">${t("admin.api_badge")}</span>` : ""
-          }</div>
+          <div class="row"><strong>${esc(u.username)}</strong>${u.is_admin ? ` <span class="badge idle">${t("admin.admin_badge")}</span>` : ""}${badge(u, "api")}${badge(u, "export")}</div>
           <div class="chips">${
             u.inverters
               .map((sn) => `<span class="chip">${esc(label(sn))}<button class="chip-x" data-action="admin-unlink" data-user="${u.id}" data-sn="${esc(sn)}" aria-label="${esc(t("admin.remove_link"))}">×</button></span>`)
@@ -916,9 +1036,7 @@ async function renderAdmin() {
             : ""}
           <div class="row">
             <button class="btn small" data-action="admin-reset" data-user="${u.id}" data-name="${esc(u.username)}">${t("admin.reset")}</button>
-            ${apiSettings.mode === "selected"
-              ? `<button class="btn small" data-action="admin-api-user" data-user="${u.id}" data-enabled="${u.api_enabled ? 0 : 1}">${t(u.api_enabled ? "admin.api_revoke" : "admin.api_grant")}</button>`
-              : ""}
+            ${grant(u, "api")}${grant(u, "export")}
             ${u.id !== state.me.id ? `<button class="btn small danger" data-action="admin-delete" data-user="${u.id}" data-name="${esc(u.username)}">${t("admin.delete")}</button>` : ""}
           </div>
           ${u.api_keys.length
@@ -953,16 +1071,8 @@ async function renderAdmin() {
             .join("")}</table>`
         : `<p class="muted">${t("admin.none_connected")}</p>`}
     </section>
-    <section class="card">
-      <h2>${t("admin.api_title")}</h2>
-      <p class="muted hint">${t("admin.api_help")}</p>
-      <form data-form="admin-api">
-        <label>${t("admin.api_mode")}<select name="mode">${["off", "all", "selected"]
-          .map((m) => `<option value="${m}"${apiSettings.mode === m ? " selected" : ""}>${t(`admin.api_mode_${m}`)}</option>`)
-          .join("")}</select></label>
-        <button class="btn primary" type="submit">${t("admin.api_save")}</button>
-      </form>
-    </section>
+    ${accessCard("api")}
+    ${accessCard("export")}
     <section class="card">
       <h2>${t("legal.title")}</h2>
       <p class="muted hint">${t("legal.help")}</p>
@@ -1029,11 +1139,24 @@ const forms = {
     await refreshKeysCount();
     render();
   },
-  async "admin-api"(data) {
-    await api("/api/admin/api", { method: "POST", body: { mode: data.mode } });
-    toast(t("admin.api_saved"));
+  async "admin-access"(data) {
+    await api(`/api/admin/${data.feature}`, { method: "POST", body: { mode: data.mode } });
+    toast(t(`admin.${data.feature}_saved`));
     await refreshKeysCount();
     render();
+  },
+  async export(data, form) {
+    const params = {
+      inverters: form.elements.all.checked
+        ? "all"
+        : [...form.querySelectorAll('input[name="sn"]:checked')].map((el) => el.value).join(","),
+      from: data.from,
+      to: data.to,
+      resolution: data.resolution,
+      format: data.format,
+      sep: data.sep,
+    };
+    await runExport(params, form.querySelector("button[type=submit]"));
   },
   async "admin-create"(data, form) {
     await api("/api/admin/users", {
@@ -1123,9 +1246,17 @@ const actions = {
     await api(`/api/admin/keys/${el.dataset.key}`, { method: "DELETE" });
     await refreshAfterAdminChange();
   },
-  async "admin-api-user"(el) {
-    await api(`/api/admin/users/${el.dataset.user}/api`, { method: "POST", body: { enabled: el.dataset.enabled === "1" } });
+  async "admin-access"(el) {
+    await api(`/api/admin/users/${el.dataset.user}/${el.dataset.feature}`, {
+      method: "POST",
+      body: { enabled: el.dataset.enabled === "1" },
+    });
     await refreshAfterAdminChange();
+  },
+  async "export-full"(el) {
+    const form = document.querySelector('form[data-form="export"]');
+    const params = { inverters: "all", resolution: "all", format: form.elements.format.value, sep: form.elements.sep.value };
+    await runExport(params, el);
   },
   async "admin-delete"(el) {
     if (!confirm(t("admin.delete_confirm", { name: el.dataset.name }))) return;
@@ -1138,7 +1269,10 @@ async function refreshAfterAdminChange() {
   await renderAdmin();
   const me = await api("/api/me");
   const changed =
-    JSON.stringify(me.inverters) !== JSON.stringify(state.me.inverters) || me.api !== state.me.api || me.api_keys !== state.me.api_keys;
+    JSON.stringify(me.inverters) !== JSON.stringify(state.me.inverters) ||
+    me.api !== state.me.api ||
+    me.api_keys !== state.me.api_keys ||
+    me.export !== state.me.export;
   state.me = me;
   if (changed) {
     const sns = me.inverters.map((i) => i.sn);
@@ -1185,6 +1319,14 @@ document.addEventListener("change", (event) => {
     localStorage.setItem("rect.sn", state.sn);
     closeStream();
     setView(state.view);
+  } else if (el.dataset.change === "export-preset" && el.value !== "custom") {
+    const [from, to] = exportRange(el.value);
+    el.form.elements.from.value = from;
+    el.form.elements.to.value = to;
+  } else if (el.dataset.change === "export-date") {
+    el.form.elements.preset.value = "custom";
+  } else if (el.dataset.change === "export-format") {
+    el.form.querySelector("[data-csv]").hidden = el.value !== "csv";
   } else if (el.dataset.change === "key-all") {
     el.form.querySelectorAll('input[name="sn"]').forEach((box) => (box.disabled = el.checked));
   } else if (el.dataset.change === "day" && el.value) {

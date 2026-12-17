@@ -10,6 +10,7 @@ CREATE TABLE IF NOT EXISTS users (
     password_hash TEXT    NOT NULL,
     is_admin      INTEGER NOT NULL DEFAULT 0,
     api_enabled   INTEGER NOT NULL DEFAULT 0,  -- API access when the admin allows it per user
+    export_enabled INTEGER NOT NULL DEFAULT 0,  -- data export when the admin allows it per user
     created_at    INTEGER NOT NULL
 );
 
@@ -104,6 +105,7 @@ CREATE TABLE IF NOT EXISTS api_key_inverters (
 
 class Database:
     def __init__(self, path: Path):
+        self.path = Path(path)
         self.conn = sqlite3.connect(path, isolation_level=None)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA journal_mode = WAL")
@@ -115,8 +117,10 @@ class Database:
         columns = {row["name"] for row in self.q("PRAGMA table_info(samples)")}
         if "pv_slave" not in columns:  # added for master/slave systems
             self.run("ALTER TABLE samples ADD COLUMN pv_slave REAL")
-        if "api_enabled" not in {row["name"] for row in self.q("PRAGMA table_info(users)")}:
-            self.run("ALTER TABLE users ADD COLUMN api_enabled INTEGER NOT NULL DEFAULT 0")
+        user_columns = {row["name"] for row in self.q("PRAGMA table_info(users)")}
+        for column in ("api_enabled", "export_enabled"):  # per-user feature switches, added later
+            if column not in user_columns:
+                self.run(f"ALTER TABLE users ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0")
         # battery_serials was added later; seed it from the BMS serials known so far.
         self.run(
             "INSERT OR IGNORE INTO battery_serials (sn, serial) "

@@ -22,7 +22,7 @@ from rect import apikeys, config, live  # noqa: E402
 from rect.__main__ import bootstrap_admin  # noqa: E402
 from rect.db import Database  # noqa: E402
 from rect.ingest import Connection  # noqa: E402
-from rect.web import login_limiter, make_app  # noqa: E402
+from rect.web import export_limiter, login_limiter, make_app  # noqa: E402
 
 VALUES = {
     "battery.soc": 0.65,
@@ -372,6 +372,96 @@ async def main():
             await admin.post("/api/admin/api", json={"mode": "off"})
             r = await admin.get("/api/admin/api")
             check((await r.json())["mode"] == "off", "API mode stored")
+
+    # data export: admin mode, per-user access, formats, ZIP, validation, rate limit
+    import io
+    import zipfile
+    import xml.etree.ElementTree as ET
+    async with TestClient(TestServer(make_app(db, hub))) as admin, TestClient(TestServer(make_app(db, hub))) as papa:
+        await admin.post("/api/login", json={"username": "admin", "password": "adminpass1"})
+        await papa.post("/api/login", json={"username": "papa", "password": "papapass1"})
+        me = await (await admin.get("/api/me")).json()
+        check(me["export"] is False and me["retention_days"] == config.RETENTION_DAYS, "export off by default")
+        r = await admin.get("/api/export")
+        check(r.status == 403 and (await r.json())["error"] == "export_disabled", "no export while it is off")
+        r = await papa.post("/api/admin/export", json={"mode": "all"})
+        check(r.status == 403, "only the admin sets the export mode")
+        await admin.post("/api/admin/export", json={"mode": "selected"})
+        r = await papa.get("/api/export")
+        check(r.status == 403, "mode selected: user without access cannot export")
+        await admin.post(f"/api/admin/users/{papa_id}/export", json={"enabled": True})
+        check((await (await papa.get("/api/me")).json())["export"] is True, "admin grants export")
+        r = await papa.get("/api/export")
+        check(r.status == 400 and (await r.json())["error"] == "export_no_inverter", "export needs a system")
+        r = await papa.get("/api/export?inverters=0000A000000001")
+        check(r.status == 404, "export cannot select a foreign system")
+        users = await (await admin.get("/api/admin/users")).json()
+        check(next(u for u in users if u["username"] == "papa")["export_enabled"], "admin sees export access")
+        await admin.post("/api/admin/export", json={"mode": "all"})
+
+        async def get(query):
+            export_limiter.reset("export:1")
+            r = await admin.get(f"/api/export?inverters=0000A000000001&from=2025-12-01&to=2025-12-31&{query}")
+            return r, await r.read()
+
+        r, body = await get("resolution=day&format=csv&sep=semicolon")
+        text = body.decode("utf-8")
+        check(r.status == 200 and r.headers["Content-Type"].startswith("text/csv") and text.startswith("\ufeffdate;inverter;pv_wh;"),
+              f"CSV header ({text[:40]!r})")
+        check("2025-12-16;0000A000000001;136,2;" in text, "CSV day row with decimal comma")
+        check(r.headers["Content-Disposition"] == 'attachment; filename="rect-2025-12-01_2025-12-31-day.csv"', r.headers["Content-Disposition"])
+        r, body = await get("resolution=5min&format=csv&sep=comma")
+        text = body.decode("utf-8-sig")
+        check(text.splitlines()[0].startswith("time,inverter,pv1_w,") and ",0000A000000001,710.0," in text, "CSV 5-minute row")
+        r, body = await get("resolution=month&format=csv")
+        check("\n2025-12,0000A000000001,136.2," in body.decode("utf-8-sig"), "CSV month row")
+        r, body = await get("resolution=5min&format=json")
+        data = json.loads(body)
+        check(data["columns"][0] == "time" and len(data["inverters"][0]["rows"]) == 1 and data["inverters"][0]["rows"][0][1] == 710.0,
+              "JSON 5-minute export")
+        r, body = await get("resolution=day&format=influx")
+        line = body.decode().strip()
+        check(line.startswith("rect,inverter=0000A000000001,resolution=day pv_wh=136.2,") and line.rsplit(" ", 1)[1].isdigit(),
+              f"InfluxDB line ({line[:70]})")
+
+        def well_formed(zf):
+            for name in zf.namelist():
+                if name.endswith((".xml", ".rels")):
+                    ET.fromstring(zf.read(name))
+
+        r, body = await get("resolution=5min&format=xlsx")
+        with zipfile.ZipFile(io.BytesIO(body)) as zf:
+            well_formed(zf)
+            sheet = zf.read("xl/worksheets/sheet1.xml").decode()
+            check('name="0000A000000001"' in zf.read("xl/workbook.xml").decode() and "<v>710.0</v>" in sheet and 's="1"' in sheet,
+                  "XLSX sheet per system with date cells")
+        r, body = await get("resolution=day&format=ods")
+        with zipfile.ZipFile(io.BytesIO(body)) as zf:
+            well_formed(zf)
+            first = zf.infolist()[0]
+            content = zf.read("content.xml").decode()
+            check(first.filename == "mimetype" and first.compress_type == zipfile.ZIP_STORED
+                  and 'office:date-value="2025-12-16"' in content and 'office:value="136.2"' in content, "ODS export")
+        r, body = await get("resolution=all&format=xlsx")
+        with zipfile.ZipFile(io.BytesIO(body)) as zf:
+            names = sorted(zf.namelist())
+            info = json.loads(zf.read("info.json"))
+            for name in names:
+                if name.endswith(".xlsx"):
+                    well_formed(zipfile.ZipFile(io.BytesIO(zf.read(name))))
+        check(r.headers["Content-Type"] == "application/zip"
+              and names == ["info.json", "rect-5min.xlsx", "rect-day.xlsx", "rect-month.xlsx"], f"ZIP export {names}")
+        check(info["inverters"][0]["battery_sn"] == "0000B000000001" and "wifi" not in json.dumps(info).lower(), "info.json without secrets")
+
+        r = await admin.get("/api/export?from=2025-12-31&to=2025-12-01")
+        check(r.status == 400 and (await r.json())["error"] == "export_range", "export range from > to rejected")
+        r, _ = await get("format=pdf")
+        check(r.status == 400, "unknown export format rejected")
+        export_limiter.reset("export:1")
+        statuses = [(await admin.get("/api/export?resolution=day")).status for _ in range(11)]
+        check(statuses[:10] == [200] * 10 and statuses[10] == 429, f"export rate limit ({statuses[-2:]})")
+        await admin.post("/api/admin/export", json={"mode": "off"})
+        check((await (await admin.get("/api/admin/export")).json())["mode"] == "off", "export mode stored")
 
     # language files: same keys everywhere, every API error code translated
     import re

@@ -148,6 +148,14 @@ Metrics: `rect_power_watts{source=...}`, `rect_battery_soc_percent`, `rect_energ
 `rect_online`, `rect_device_*` for master/slave systems and `rect_fault_active{code=...}`; each
 with the label `inverter`.
 
+## Data export
+
+Users download the stored history of their systems under "Data export" in the menu: any
+selection of systems, any period, 5-minute values, days or months, as CSV, JSON, Excel
+(XLSX), LibreOffice (ODS) or InfluxDB line protocol, or everything as one ZIP file. The admin
+turns it on under "Administration" → "Data export": off (default), all users, or only users
+the admin enables. Details: [user guide](docs/en/user-guide.md#data-export).
+
 ## Legal notice and privacy policy
 
 Running an instance for other people usually requires a legal notice (Impressum) and a

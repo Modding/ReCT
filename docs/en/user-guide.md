@@ -22,7 +22,8 @@ All screenshots show a demo system with invented values.
 7. [Add a system](#add-a-system)
 8. [Share a system](#share-a-system)
 9. [API keys](#api-keys)
-10. [Questions and problems](#questions-and-problems)
+10. [Data export](#data-export)
+11. [Questions and problems](#questions-and-problems)
 
 ## Sign in
 
@@ -231,6 +232,42 @@ Metrics: `rect_power_watts{source="pv|pv1|pv2|pv_slave|ext|house|grid|battery"}`
 `rect_last_seen_timestamp_seconds`, `rect_device_pv_watts`, `rect_device_battery_watts`,
 `rect_device_soc_percent`, `rect_faults_active` and `rect_fault_active{code=...}`. Each has
 the label `inverter`. Add the Prometheus server as a data source in Grafana.
+
+## Data export
+
+<img src="../images/en/export.png" width="300" alt="Data export">
+
+Under "Data export" in the menu you download the stored values of your systems, e.g. for
+your own analysis in Excel, LibreOffice, Python or InfluxDB. The menu item only appears if
+the operator allows the export for your account.
+
+1. **Systems:** "All my systems" or single systems.
+2. **Period:** a quick choice (today, this month, this year, everything) or your own dates.
+3. **Resolution:**
+   - *5 minutes:* mean power per 5 minutes in W, battery charge in percent.
+   - *Days* and *months:* energy in Wh.
+   - *Everything as ZIP:* all three resolutions plus `info.json` with the systems and units.
+4. **Format:**
+
+| Format | For |
+|--------|-----|
+| CSV | Excel, LibreOffice, Python. "Semicolon, decimal comma" opens directly in German Excel; "Comma, decimal point" suits English Excel and scripts. |
+| JSON | Your own programs. |
+| Excel (XLSX) | Excel; one sheet per system, real dates and numbers. |
+| LibreOffice (ODS) | LibreOffice Calc; one sheet per system. |
+| InfluxDB line protocol | `influx write --precision s -b <bucket> -f <file>`; measurement `rect`, tags `inverter` and `resolution`. |
+
+"Download complete export" saves all your systems, the whole period and all resolutions in
+one ZIP file, in the format chosen above.
+
+Columns: `pv1_w`, `pv2_w` (PV strings of the master), `pv_slave_w`, `ext_w` (external
+generation), `house_w`, `grid_import_w`, `grid_export_w`, `battery_charge_w`,
+`battery_discharge_w`, `soc_percent`; for days and months the same with `_wh`. Times are
+local time; in CSV and JSON with the UTC offset, e.g. `2026-12-18T14:05:00+01:00`. A
+5-minute row stands for the 5 minutes from that time on.
+
+5-minute values are kept for one year by default, day values for good. Export regularly if
+you want to keep the detailed values. At most 10 exports per 10 minutes.
 
 ## Questions and problems
 

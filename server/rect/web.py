@@ -1,7 +1,7 @@
 """Web interface and JSON API on WEB_PORT.
 
-Login, live view (Server-Sent Events), history, pairing and the admin pages,
-plus the static web app and the read-only public API for API keys (/api/v1).
+Login, live view (Server-Sent Events), history, pairing, data export and the admin
+pages, plus the static web app and the read-only public API for API keys (/api/v1).
 Meant to run behind a TLS-terminating reverse proxy.
 """
 
@@ -17,7 +17,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-from . import apikeys, auth, config
+from . import access, apikeys, auth, config, export
 from .db import Database
 from .live import BUCKET_S, DAILY_FIELDS, SAMPLE_FIELDS, SN_RE, Hub, Inverter, day_bounds
 
@@ -47,6 +47,10 @@ login_limiter = auth.Limiter(max_failures=5, window_s=300)
 pair_limiter = auth.Limiter(max_failures=5, window_s=900)
 # Requests per API key and minute; the inverter sends new values every 20 s anyway.
 api_limiter = auth.Limiter(max_failures=60, window_s=60)
+# Exports per user and 10 minutes; at most two are built at the same time.
+export_limiter = auth.Limiter(max_failures=10, window_s=600)
+_export_slots = asyncio.Semaphore(2)
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 mimetypes.add_type("application/manifest+json", ".webmanifest")
 
@@ -128,7 +132,7 @@ def current_user(request: web.Request):
     if not token:
         return None
     return request.app[DB].one(
-        """SELECT u.id, u.username, u.is_admin, u.api_enabled FROM sessions s JOIN users u ON u.id = s.user_id
+        """SELECT u.id, u.username, u.is_admin, u.api_enabled, u.export_enabled FROM sessions s JOIN users u ON u.id = s.user_id
            WHERE s.token_hash = ? AND s.expires_at > ?""",
         auth.token_hash(token), int(time.time()),
     )
@@ -299,8 +303,10 @@ async def me(request: web.Request) -> web.Response:
             "username": user["username"],
             "is_admin": bool(user["is_admin"]),
             "inverters": inverters,
-            "api": apikeys.allowed(db, user),
+            "api": access.allowed(db, "api", user),
             "api_keys": apikeys.count(db, user["id"]),
+            "export": access.allowed(db, "export", user),
+            "retention_days": config.RETENTION_DAYS,
         }
     )
 
@@ -454,6 +460,84 @@ async def month_history(request: web.Request) -> web.Response:
     return web.json_response(month_data(request.app[DB], inv.sn, request.query.get("month", "")))
 
 
+# -- data export --------------------------------------------------------------
+
+
+def export_request(request: web.Request, user) -> export.Request:
+    """Checks the query of /api/export: inverters (all or sn,sn), from, to (YYYY-MM-DD,
+    optional), resolution (5min, day, month or all), format and, for CSV, sep."""
+    query = request.query
+    db = request.app[DB]
+    linked = {r["sn"] for r in db.q("SELECT sn FROM user_inverters WHERE user_id = ?", user["id"])}
+    selection = query.get("inverters", "all")
+    sns = linked if selection == "all" else set(filter(None, selection.split(",")))
+    if not sns:
+        raise ApiError(400, "export_no_inverter")
+    if not sns <= linked:
+        raise ApiError(404, "inverter_not_found")
+    marks = ", ".join("?" * len(sns))
+    inverters = [
+        dict(row)
+        for row in db.q(
+            f"SELECT sn, name, bms_sn, first_seen, last_seen FROM inverters WHERE sn IN ({marks}) ORDER BY name, sn", *sorted(sns)
+        )
+    ]
+    resolution, fmt = query.get("resolution", "day"), query.get("format", "csv")
+    separator = query.get("sep", "comma")
+    if resolution not in (*export.RESOLUTIONS, export.ALL) or fmt not in export.FORMATS or separator not in export.SEPARATORS:
+        raise ApiError(400, "invalid_request")
+    today = datetime.now(config.TZ).date()
+    try:
+        last = date.fromisoformat(query["to"]) if DATE_RE.match(query.get("to", "")) else today
+        if DATE_RE.match(query.get("from", "")):
+            first = date.fromisoformat(query["from"])
+        else:  # everything: from the oldest stored day, or the day the first inverter was seen
+            first = datetime.fromtimestamp(min(i["first_seen"] for i in inverters), config.TZ).date()
+            oldest = db.one(f"SELECT MIN(day) AS day FROM daily WHERE sn IN ({marks})", *sorted(sns))["day"]
+            if oldest:
+                first = min(first, date.fromisoformat(oldest))
+    except ValueError:
+        raise ApiError(400, "invalid_request") from None
+    if first > last:
+        raise ApiError(400, "export_range")
+    return export.Request(inverters, first, last, resolution, fmt, separator)
+
+
+async def export_data(request: web.Request) -> web.StreamResponse:
+    """Downloads the history of the user's systems; built in a worker thread, then streamed."""
+    user = require_user(request)
+    db = request.app[DB]
+    if not access.allowed(db, "export", user):
+        raise ApiError(403, "export_disabled")
+    req = export_request(request, user)
+    limit = f"export:{user['id']}"
+    if export_limiter.blocked(limit):
+        raise ApiError(429, "too_many_requests")
+    export_limiter.fail(limit)
+    loop = asyncio.get_running_loop()
+    async with _export_slots:
+        out = await loop.run_in_executor(None, export.build, db.path, req)
+    try:
+        size = out.seek(0, 2)
+        out.seek(0)
+        response = web.StreamResponse(
+            headers={
+                "Content-Type": req.content_type(),
+                "Content-Disposition": f'attachment; filename="{req.filename()}"',
+                "Content-Length": str(size),
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+            }
+        )
+        await response.prepare(request)
+        while chunk := out.read(256 * 1024):
+            await response.write(chunk)
+        await response.write_eof()
+        return response
+    finally:
+        out.close()
+
+
 # -- API keys (managed in the web app) ----------------------------------------
 
 
@@ -464,13 +548,13 @@ def key_id(request: web.Request) -> int:
 async def list_keys(request: web.Request) -> web.Response:
     user = require_user(request)
     db = request.app[DB]
-    return web.json_response({"allowed": apikeys.allowed(db, user), "keys": apikeys.describe(db, user["id"])})
+    return web.json_response({"allowed": access.allowed(db, "api", user), "keys": apikeys.describe(db, user["id"])})
 
 
 async def create_key(request: web.Request) -> web.Response:
     user = require_user(request)
     db = request.app[DB]
-    if not apikeys.allowed(db, user):
+    if not access.allowed(db, "api", user):
         raise ApiError(403, "api_disabled")
     data = await read_json(request)
     name = text(data, "name")
@@ -524,7 +608,7 @@ def require_key(request: web.Request, kind: str):
         raise ApiError(401, "api_key_invalid")
     if key["disabled"]:
         raise ApiError(401, "api_key_disabled")
-    if not apikeys.allowed(db, key):
+    if not access.allowed(db, "api", key):
         raise ApiError(403, "api_disabled")
     if not key[f"allow_{kind}"]:
         raise ApiError(403, "api_scope")
@@ -588,7 +672,7 @@ async def admin_users(request: web.Request) -> web.Response:
     keys: dict[int, list[dict]] = {}
     for key in apikeys.describe(db):
         keys.setdefault(key["user_id"], []).append(key)
-    users = db.q("SELECT id, username, is_admin, api_enabled FROM users ORDER BY username COLLATE NOCASE")
+    users = db.q("SELECT id, username, is_admin, api_enabled, export_enabled FROM users ORDER BY username COLLATE NOCASE")
     return web.json_response(
         [
             {
@@ -597,6 +681,7 @@ async def admin_users(request: web.Request) -> web.Response:
                 "is_admin": bool(u["is_admin"]),
                 "inverters": links.get(u["id"], []),
                 "api_enabled": bool(u["api_enabled"]),
+                "export_enabled": bool(u["export_enabled"]),
                 "api_keys": keys.get(u["id"], []),
             }
             for u in users
@@ -694,30 +779,40 @@ async def admin_set_legal(request: web.Request) -> web.Response:
     return web.json_response({"ok": True, "legal": legal_links(db)})
 
 
-async def admin_get_api(request: web.Request) -> web.Response:
-    require_admin(request)
-    return web.json_response({"mode": apikeys.mode(request.app[DB])})
+def admin_get_mode(feature: str):
+    async def handler(request: web.Request) -> web.Response:
+        require_admin(request)
+        return web.json_response({"mode": access.mode(request.app[DB], feature)})
+
+    return handler
 
 
-async def admin_set_api(request: web.Request) -> web.Response:
-    require_admin(request)
-    mode = text(await read_json(request), "mode")
-    if mode not in apikeys.MODES:
-        raise ApiError(400, "invalid_request")
-    request.app[DB].set_setting("api.mode", mode)
-    return web.json_response({"ok": True, "mode": mode})
+def admin_set_mode(feature: str):
+    async def handler(request: web.Request) -> web.Response:
+        require_admin(request)
+        mode = text(await read_json(request), "mode")
+        if mode not in access.MODES:
+            raise ApiError(400, "invalid_request")
+        request.app[DB].set_setting(f"{feature}.mode", mode)
+        return web.json_response({"ok": True, "mode": mode})
+
+    return handler
 
 
-async def admin_user_api(request: web.Request) -> web.Response:
-    """Grants or revokes API access of one user (mode "selected")."""
-    require_admin(request)
-    enabled = (await read_json(request)).get("enabled") is True
-    cursor = request.app[DB].run(
-        "UPDATE users SET api_enabled = ? WHERE id = ?", int(enabled), int(request.match_info["user_id"])
-    )
-    if cursor.rowcount == 0:
-        raise ApiError(404, "user_not_found")
-    return web.json_response({"ok": True})
+def admin_user_access(feature: str):
+    """Grants or revokes a feature for one user (mode "selected")."""
+
+    async def handler(request: web.Request) -> web.Response:
+        require_admin(request)
+        enabled = (await read_json(request)).get("enabled") is True
+        cursor = request.app[DB].run(  # feature is one of access.FEATURES, never user input
+            f"UPDATE users SET {feature}_enabled = ? WHERE id = ?", int(enabled), int(request.match_info["user_id"])
+        )
+        if cursor.rowcount == 0:
+            raise ApiError(404, "user_not_found")
+        return web.json_response({"ok": True})
+
+    return handler
 
 
 async def admin_lock_key(request: web.Request) -> web.Response:
@@ -774,6 +869,7 @@ def make_app(db: Database, hub: Hub) -> web.Application:
     r.add_get("/api/inverters/{sn}/month", month_history)
     r.add_get("/api/inverters/{sn}/users", shared_users)
     r.add_post("/api/inverters/{sn}/share", share)
+    r.add_get("/api/export", export_data)
 
     r.add_get("/api/keys", list_keys)
     r.add_post("/api/keys", create_key)
@@ -795,9 +891,10 @@ def make_app(db: Database, hub: Hub) -> web.Application:
     r.add_delete(r"/api/admin/links/{user_id:\d+}/{sn}", admin_unlink)
     r.add_get("/api/admin/legal", admin_get_legal)
     r.add_post("/api/admin/legal", admin_set_legal)
-    r.add_get("/api/admin/api", admin_get_api)
-    r.add_post("/api/admin/api", admin_set_api)
-    r.add_post(r"/api/admin/users/{user_id:\d+}/api", admin_user_api)
+    for feature in access.FEATURES:
+        r.add_get(f"/api/admin/{feature}", admin_get_mode(feature))
+        r.add_post(f"/api/admin/{feature}", admin_set_mode(feature))
+        r.add_post(rf"/api/admin/users/{{user_id:\d+}}/{feature}", admin_user_access(feature))
     r.add_post(r"/api/admin/keys/{key_id:\d+}", admin_lock_key)
     r.add_delete(r"/api/admin/keys/{key_id:\d+}", admin_delete_key)
     return app

@@ -150,6 +150,14 @@ Metriken: `rect_power_watts{source=...}`, `rect_battery_soc_percent`, `rect_ener
 `rect_online`, `rect_device_*` für Master/Slave-Anlagen und `rect_fault_active{code=...}`;
 jeweils mit dem Label `inverter`.
 
+## Datenexport
+
+Nutzer laden den gespeicherten Verlauf ihrer Anlagen unter „Datenexport“ im Menü herunter:
+beliebige Anlagen, beliebiger Zeitraum, 5-Minuten-Werte, Tage oder Monate, als CSV, JSON,
+Excel (XLSX), LibreOffice (ODS) oder InfluxDB Line Protocol, oder alles als eine ZIP-Datei.
+Der Admin schaltet ihn unter „Verwaltung“ → „Datenexport“ frei: aus (Standard), alle Nutzer
+oder nur freigeschaltete Nutzer. Details: [Benutzerhandbuch](docs/de/benutzerhandbuch.md#datenexport).
+
 ## Impressum und Datenschutz
 
 Wer eine Instanz für andere betreibt, braucht in Deutschland meist ein Impressum und eine

@@ -215,6 +215,13 @@ Unter jedem Benutzer listet „API-Schlüssel“ seine Schlüssel. Dort sperrst,
 löschst du sie. Zugriff ausschalten oder entziehen sperrt die Schlüssel sofort, ohne sie zu
 löschen.
 
+**Datenexport.** Dieselben drei Modi wie beim API-Zugriff: aus (Standard), alle Nutzer oder
+nur Nutzer, die du mit „Export freigeben“ / „Export entziehen“ freischaltest. Nutzer
+exportieren nur Anlagen, die sie sehen. ReCT erstellt höchstens zwei Exporte gleichzeitig,
+jeder Nutzer höchstens 10 pro 10 Minuten. Die Datei entsteht als temporäre Datei unter
+`/tmp` im Container und wird dann gestreamt; ein Komplettexport einer Anlage für ein Jahr
+hat wenige MB.
+
 **Impressum und Datenschutz.** Für eine Instanz, die andere nutzen, sind in Deutschland meist
 beide nötig. Trag einen Link zu einer externen Seite ein oder den Text als HTML; ReCT liefert
 ihn dann unter `/legal/imprint` und `/legal/privacy` aus. Ein Link hat Vorrang vor HTML;

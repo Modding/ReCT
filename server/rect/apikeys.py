@@ -1,6 +1,6 @@
 """API keys for the read-only public API (/api/v1) and the Prometheus endpoint.
 
-The admin sets the mode: off, on for all users, or only for users the admin selects.
+Who may use the API is set by the admin, see access.py (feature "api").
 A key belongs to one user and sees all inverters of that user ("all", which includes
 inverters shared later) or a fixed selection. Either way it never sees more than its
 user: an inverter that is unlinked from the user drops out of every key of that user.
@@ -15,21 +15,9 @@ from .db import Database
 from .live import DAILY_FIELDS, Hub, Inverter
 
 PREFIX = "rect_"
-MODES = ("off", "all", "selected")
 MAX_KEYS_PER_USER = 20
 MAX_NAME_LEN = 64
 TOUCH_INTERVAL_S = 60  # last_used_at is updated at most once a minute
-
-
-def mode(db: Database) -> str:
-    value = db.setting("api.mode")
-    return value if value in MODES else "off"
-
-
-def allowed(db: Database, user) -> bool:
-    """Whether the user may use the API; `user` needs the column api_enabled."""
-    current = mode(db)
-    return current == "all" or (current == "selected" and bool(user["api_enabled"]))
 
 
 def create(db: Database, user_id: int, name: str, sns: list[str] | None, allow_json: bool, allow_metrics: bool) -> str:

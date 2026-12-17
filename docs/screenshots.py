@@ -197,6 +197,7 @@ async def start_server() -> tuple[str, int]:
     db.run("UPDATE inverters SET name = 'Demo' WHERE sn = ?", MASTER_SN)
     hub.get(MASTER_SN).name = "Demo"
     db.set_setting("api.mode", "all")
+    db.set_setting("export.mode", "all")
     user_id = db.one("SELECT id FROM users WHERE username = ?", USER)["id"]
     apikeys.create(db, user_id, "Home Assistant", None, True, False)
     return f"http://127.0.0.1:{web_port}", ingest_port
@@ -271,6 +272,8 @@ async def capture(browser, base: str, lang: str) -> None:
     await page.click('form[data-form="api-key"] button[type="submit"]')
     await page.wait_for_selector("input.token")
     await shoot(page, out / "keys-created.png", full_page=False)
+    await view(page, "export", 'form[data-form="export"]')
+    await shoot(page, out / "export.png")
     await context.close()
 
     # desktop live view
@@ -283,7 +286,7 @@ async def capture(browser, base: str, lang: str) -> None:
     # admin
     context, page = await new_page(browser, base, lang, DESKTOP)
     await login(page, "admin", "demo-admin-1")
-    await view(page, "admin", 'form[data-form="admin-api"]')
+    await view(page, "admin", 'form[data-form="admin-access"]')
     await shoot(page, out / "admin.png")
     await context.close()
 

@@ -209,6 +209,12 @@ the users who see them.
 Under each user, "API keys" lists their keys. Lock, unlock or delete them there. Turning
 access off or revoking it blocks the keys at once without deleting them.
 
+**Data export.** Same three modes as API access: off (default), all users, or only users you
+enable with "Enable export" / "Revoke export". Users export only the systems they see. ReCT
+builds at most two exports at once, each user at most 10 per 10 minutes. The file is built in
+a temporary file under `/tmp` in the container, then streamed; a complete export of one
+system for a year takes a few MB.
+
 **Legal notice and privacy policy.** For an instance used by others, German law usually
 requires both. Enter a link to an external page, or the text as HTML; ReCT then serves it at
 `/legal/imprint` and `/legal/privacy`. A link wins over HTML; both empty hides the entry. The

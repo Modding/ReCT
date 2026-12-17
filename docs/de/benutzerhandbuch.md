@@ -22,7 +22,8 @@ Alle Screenshots zeigen eine Demo-Anlage mit erfundenen Werten.
 7. [Anlage hinzufügen](#anlage-hinzufügen)
 8. [Anlage teilen](#anlage-teilen)
 9. [API-Schlüssel](#api-schlüssel)
-10. [Fragen und Probleme](#fragen-und-probleme)
+10. [Datenexport](#datenexport)
+11. [Fragen und Probleme](#fragen-und-probleme)
 
 ## Anmelden
 
@@ -236,6 +237,42 @@ Metriken: `rect_power_watts{source="pv|pv1|pv2|pv_slave|ext|house|grid|battery"}
 `rect_last_seen_timestamp_seconds`, `rect_device_pv_watts`, `rect_device_battery_watts`,
 `rect_device_soc_percent`, `rect_faults_active` und `rect_fault_active{code=...}`. Alle haben
 das Label `inverter`. In Grafana den Prometheus-Server als Datenquelle hinzufügen.
+
+## Datenexport
+
+<img src="../images/de/export.png" width="300" alt="Datenexport">
+
+Unter „Datenexport“ im Menü lädst du die gespeicherten Werte deiner Anlagen herunter, z. B.
+für eigene Auswertungen in Excel, LibreOffice, Python oder InfluxDB. Der Menüpunkt erscheint
+nur, wenn der Betreiber den Export für dein Konto freigibt.
+
+1. **Anlagen:** „Alle meine Anlagen“ oder einzelne Anlagen.
+2. **Zeitraum:** Schnellwahl (heute, dieser Monat, dieses Jahr, alles) oder eigene Daten.
+3. **Auflösung:**
+   - *5 Minuten:* mittlere Leistung pro 5 Minuten in W, Batterieladung in Prozent.
+   - *Tage* und *Monate:* Energie in Wh.
+   - *Alles als ZIP:* alle drei Auflösungen plus `info.json` mit Anlagen und Einheiten.
+4. **Format:**
+
+| Format | Für |
+|--------|-----|
+| CSV | Excel, LibreOffice, Python. „Semikolon, Dezimalkomma“ öffnet sich direkt im deutschen Excel; „Komma, Dezimalpunkt“ passt für englisches Excel und Skripte. |
+| JSON | Eigene Programme. |
+| Excel (XLSX) | Excel; ein Blatt pro Anlage, echte Datums- und Zahlenwerte. |
+| LibreOffice (ODS) | LibreOffice Calc; ein Blatt pro Anlage. |
+| InfluxDB Line Protocol | `influx write --precision s -b <bucket> -f <datei>`; Measurement `rect`, Tags `inverter` und `resolution`. |
+
+„Komplettexport herunterladen“ speichert alle deine Anlagen, den ganzen Zeitraum und alle
+Auflösungen in einer ZIP-Datei, im oben gewählten Format.
+
+Spalten: `pv1_w`, `pv2_w` (PV-Strings des Masters), `pv_slave_w`, `ext_w` (externe
+Erzeugung), `house_w`, `grid_import_w` (Bezug), `grid_export_w` (Einspeisung),
+`battery_charge_w`, `battery_discharge_w`, `soc_percent`; für Tage und Monate dasselbe mit
+`_wh`. Zeiten sind Ortszeit, in CSV und JSON mit UTC-Versatz, z. B.
+`2026-12-18T14:05:00+01:00`. Eine 5-Minuten-Zeile steht für die 5 Minuten ab dieser Zeit.
+
+5-Minuten-Werte bleiben standardmäßig ein Jahr gespeichert, Tageswerte dauerhaft. Exportiere
+regelmäßig, wenn du die genauen Werte behalten willst. Höchstens 10 Exporte pro 10 Minuten.
 
 ## Fragen und Probleme
 
