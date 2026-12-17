@@ -2,7 +2,7 @@
   "locale": "de-DE",
   "app": {
     "tagline": "Live-Werte und Verlauf deiner PV-Anlage",
-    "disclaimer": "ReCT ist ein unabhängiges Community-Projekt und steht in keiner Verbindung zur RCT Power GmbH."
+    "disclaimer": "ReCT ist ein unabhängiges Community-Open-Source-Projekt und steht in keiner Verbindung zur RCT Power GmbH. Nutzung auf eigene Gefahr, ohne jede Haftung oder Gewährleistung."
   },
   "common": {
     "loading": "Lade …",

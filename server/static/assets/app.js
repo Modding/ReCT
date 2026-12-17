@@ -1,5 +1,6 @@
 "use strict";
 
+const VERSION = document.querySelector('meta[name="rect-version"]')?.content || "dev";
 const OFFLINE_S = 600;
 const LIVE_VIEWS = ["live", "history", "details"];
 
@@ -62,7 +63,7 @@ function preferredLanguage() {
 
 async function setLanguage(code) {
   if (!languages[code]) code = "en";
-  strings = code === "en" ? fallback : await fetchJson(`/assets/i18n/${code}.json`).catch(() => fallback);
+  strings = code === "en" ? fallback : await fetchJson(`/assets/i18n/${code}.json?v=${VERSION}`).catch(() => fallback);
   state.lang = code;
   localStorage.setItem("rect.lang", code);
   document.documentElement.lang = code;
@@ -73,8 +74,8 @@ async function setLanguage(code) {
 }
 
 async function loadLanguages() {
-  languages = await fetchJson("/assets/i18n/index.json").catch(() => languages);
-  fallback = await fetchJson("/assets/i18n/en.json").catch(() => ({}));
+  languages = await fetchJson(`/assets/i18n/index.json?v=${VERSION}`).catch(() => languages);
+  fallback = await fetchJson(`/assets/i18n/en.json?v=${VERSION}`).catch(() => ({}));
   await setLanguage(preferredLanguage());
 }
 
@@ -82,6 +83,10 @@ function languageSelect() {
   return `<select data-change="language" aria-label="${esc(t("common.language"))}">${Object.entries(languages)
     .map(([code, name]) => `<option value="${esc(code)}"${code === state.lang ? " selected" : ""}>${esc(name)}</option>`)
     .join("")}</select>`;
+}
+
+function footerTools() {
+  return `<span class="footer-tools">${languageSelect()}<span class="version">ReCT ${esc(VERSION)}</span></span>`;
 }
 
 function faultText(fault) {
@@ -160,8 +165,29 @@ function errorText(code, status) {
 
 // ---------------------------------------------------------------- start
 
+// A new release installs a new service worker; reload once it takes over, so the
+// installed app never keeps running old code.
+function registerServiceWorker() {
+  if (!("serviceWorker" in navigator)) return;
+  const hadController = Boolean(navigator.serviceWorker.controller);
+  let reloading = false;
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (hadController && !reloading) {
+      reloading = true;
+      location.reload();
+    }
+  });
+  navigator.serviceWorker.register("/sw.js").catch(() => {});
+}
+
+function checkForUpdate() {
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.getRegistration().then((reg) => reg && reg.update()).catch(() => {});
+  }
+}
+
 async function boot() {
-  if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+  registerServiceWorker();
   await loadLanguages();
   try {
     state.config = await api("/api/config");
@@ -212,6 +238,7 @@ function closeStream() {
 }
 
 document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) checkForUpdate();
   if (!state.me) return;
   if (document.hidden) closeStream();
   else if (state.view === "live" && state.sn) openStream();
@@ -238,8 +265,7 @@ function renderLogin(mode = "login") {
         ${state.config.allow_registration
           ? `<button class="link" data-action="${isLogin ? "show-register" : "show-login"}">${t(isLogin ? "login.to_register" : "login.to_login")}</button>`
           : ""}
-        <div class="login-lang">${languageSelect()}</div>
-        <p class="disclaimer">${t("app.disclaimer")}</p>
+        <p class="disclaimer">${t("app.disclaimer")}${footerTools()}</p>
       </section>
     </div>`;
 }
@@ -273,7 +299,6 @@ function render() {
           ${state.sn ? item("share", t("menu.share")) : ""}
           ${item("password", t("menu.password"))}
           ${state.me.is_admin ? item("admin", t("menu.admin")) : ""}
-          <label class="menu-item menu-lang">${t("common.language")} ${languageSelect()}</label>
           <button class="menu-item" data-action="logout">${t("menu.logout", { name: esc(state.me.username) })}</button>
         </nav>`
       : ""}
@@ -281,7 +306,7 @@ function render() {
       ? `<nav class="tabs">${tab("live", t("tabs.live"))}${tab("history", t("tabs.history"))}${tab("details", t("tabs.details"))}</nav>`
       : ""}
     <main id="content" class="content"></main>
-    <footer class="disclaimer">${t("app.disclaimer")}</footer>`;
+    <footer class="disclaimer">${t("app.disclaimer")}${footerTools()}</footer>`;
   renderView();
 }
 
@@ -628,8 +653,8 @@ function monthChart(data) {
   values.forEach(([pv, house], i) => {
     const x0 = PAD.l + i * slot;
     const w = Math.max(1, slot / 2 - 1);
-    svg += `<rect x="${x0 + 0.5}" y="${y(pv)}" width="${w}" height="${CH - PAD.b - y(pv)}" class="bar s-pv"/>`;
-    svg += `<rect x="${x0 + 0.5 + w}" y="${y(house)}" width="${w}" height="${CH - PAD.b - y(house)}" class="bar s-house"/>`;
+    svg += `<rect x="${x0 + 0.5}" y="${y(pv)}" width="${w}" height="${CH - PAD.b - y(pv)}" class="col s-pv"/>`;
+    svg += `<rect x="${x0 + 0.5 + w}" y="${y(house)}" width="${w}" height="${CH - PAD.b - y(house)}" class="col s-house"/>`;
     if ((i + 1) % 5 === 0 || i === 0) {
       svg += `<text x="${x0 + slot / 2}" y="${CH - 6}" class="tick" text-anchor="middle">${i + 1}</text>`;
     }

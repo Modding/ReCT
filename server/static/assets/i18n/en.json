@@ -2,7 +2,7 @@
   "locale": "en-GB",
   "app": {
     "tagline": "Live values and history of your PV system",
-    "disclaimer": "ReCT is an independent community project and is not affiliated with RCT Power GmbH."
+    "disclaimer": "ReCT is an independent community open-source project and is not affiliated with RCT Power GmbH. Use at your own risk, without any liability or warranty."
   },
   "common": {
     "loading": "Loading …",

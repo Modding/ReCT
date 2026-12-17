@@ -1,12 +1,15 @@
 // App shell cache so the installed app opens without network. API calls are never cached.
-const CACHE = "rect-v2";
+// The server replaces __VERSION__ with a hash of the static files, so every release
+// changes this file, installs a new worker and drops the old cache.
+const VERSION = "__VERSION__";
+const CACHE = `rect-${VERSION}`;
 const SHELL = [
   "/",
-  "/assets/app.js",
-  "/assets/style.css",
-  "/assets/i18n/index.json",
-  "/assets/i18n/en.json",
-  "/assets/i18n/de.json",
+  `/assets/app.js?v=${VERSION}`,
+  `/assets/style.css?v=${VERSION}`,
+  `/assets/i18n/index.json?v=${VERSION}`,
+  `/assets/i18n/en.json?v=${VERSION}`,
+  `/assets/i18n/de.json?v=${VERSION}`,
   "/manifest.webmanifest",
   "/assets/icons/icon.svg",
   "/assets/icons/icon-192.png",

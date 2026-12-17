@@ -5,6 +5,7 @@ plus the static web app. Meant to run behind a TLS-terminating reverse proxy.
 """
 
 import asyncio
+import hashlib
 import json
 import logging
 import mimetypes
@@ -165,12 +166,26 @@ def inverter_for(request: web.Request, user) -> Inverter:
 # -- static files -----------------------------------------------------------
 
 
-async def index(request: web.Request) -> web.FileResponse:
-    return web.FileResponse(STATIC_DIR / "index.html")
+def asset_version() -> str:
+    """Hash over all static files. It changes with every release and is appended to the
+    asset URLs (?v=...), so no browser, service worker or CDN keeps serving an old file."""
+    digest = hashlib.sha256()
+    for path in sorted(p for p in STATIC_DIR.rglob("*") if p.is_file()):
+        digest.update(path.relative_to(STATIC_DIR).as_posix().encode())
+        digest.update(path.read_bytes())
+    return digest.hexdigest()[:10]
 
 
-async def service_worker(request: web.Request) -> web.FileResponse:
-    return web.FileResponse(STATIC_DIR / "sw.js")
+VERSION = asset_version()
+
+
+def versioned(name: str, content_type: str):
+    body = (STATIC_DIR / name).read_text(encoding="utf-8").replace("__VERSION__", VERSION)
+
+    async def handler(request: web.Request) -> web.Response:
+        return web.Response(text=body, content_type=content_type)
+
+    return handler
 
 
 async def manifest(request: web.Request) -> web.FileResponse:
@@ -485,8 +500,8 @@ def make_app(db: Database, hub: Hub) -> web.Application:
     app[DB] = db
     app[HUB] = hub
     r = app.router
-    r.add_get("/", index)
-    r.add_get("/sw.js", service_worker)
+    r.add_get("/", versioned("index.html", "text/html"))
+    r.add_get("/sw.js", versioned("sw.js", "text/javascript"))
     r.add_get("/manifest.webmanifest", manifest)
     r.add_static("/assets", STATIC_DIR / "assets")
 

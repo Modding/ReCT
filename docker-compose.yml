@@ -16,25 +16,5 @@ services:
         max-size: "10m"
         max-file: "3"
 
-  # Raw capture of the portal connection, for protocol research only.
-  # Uses port 8899 as well: stop "rect" first, then
-  #   docker compose --profile capture up -d capture
-  capture:
-    profiles: ["capture"]
-    build: ./capture
-    restart: "no"
-    ports:
-      - "8899:8899"
-    environment:
-      # true: send READ requests for a few values over the inverter's connection.
-      READ_ENABLED: "false"
-    volumes:
-      - ./captures:/captures
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "3"
-
 volumes:
   rect-data:

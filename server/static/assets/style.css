@@ -98,9 +98,9 @@ h2 { font-size: 16px; }
   cursor: pointer;
 }
 .menu-item:hover { background: var(--bg); }
-.menu-lang { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.menu-lang select, .login-lang select { width: auto; margin: 0; padding: 4px 8px; }
-.login-lang { margin-top: 12px; }
+.footer-tools { display: flex; align-items: center; justify-content: center; gap: 12px; margin-top: 10px; }
+.footer-tools select { width: auto; margin: 0; padding: 4px 8px; font-size: 13px; }
+.version { font-size: 11px; opacity: 0.7; }
 
 .tabs {
   display: flex;
@@ -297,8 +297,8 @@ label.check { display: flex; align-items: center; gap: 8px; color: var(--text); 
 .series.s-grid { stroke: var(--grid); }
 .series.s-bat { stroke: var(--bat); }
 .series.s-soc { stroke: var(--bat); stroke-dasharray: 3 3; opacity: 0.7; }
-.bar.s-pv { fill: var(--pv); }
-.bar.s-house { fill: var(--house); }
+.col.s-pv { fill: var(--pv); }
+.col.s-house { fill: var(--house); }
 .legend { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 8px 0; font-size: 12px; }
 .legend-item { display: inline-flex; align-items: center; gap: 5px; }
 .swatch { width: 12px; height: 4px; border-radius: 2px; display: inline-block; }

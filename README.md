@@ -4,8 +4,17 @@ Freier Ersatz für das abgeschaltete Hersteller-Portal von RCT-Power-Wechselrich
 Der Wechselrichter verbindet sich mit deinem eigenen Server, die Weboberfläche zeigt
 Livewerte und Verlauf. Installierbar als Web-App auf dem Handy.
 
-> ReCT ist ein unabhängiges Community-Projekt und steht in keiner Verbindung zur
-> RCT Power GmbH. Alle Marken gehören ihren Inhabern.
+> **Community-Open-Source-Projekt, keinerlei Haftung.**
+> ReCT ist ein unabhängiges, nicht kommerzielles Community-Projekt und steht in keiner
+> Verbindung zur RCT Power GmbH. Alle Marken gehören ihren Inhabern.
+> Die Nutzung erfolgt ausschließlich auf eigene Gefahr. Die Autoren übernehmen – soweit
+> gesetzlich zulässig – keinerlei Haftung und Gewährleistung, insbesondere nicht für
+> Schäden an Wechselrichter, Batterie oder Hausinstallation, für Ertragsausfall, falsche
+> Messwerte oder Datenverlust. Das Umstellen des Wechselrichters schreibt Werte in das
+> Gerät und geschieht allein in deiner Verantwortung.
+>
+> *Community open-source project, no liability: ReCT is not affiliated with RCT Power GmbH.
+> Use at your own risk, without any warranty or liability to the extent permitted by law.*
 
 ## Aufbau
 
@@ -17,7 +26,7 @@ Ein Container, ein Prozess, zwei Ports:
 | 8021 | Weboberfläche und API (hinter HAProxy/Cloudflare) |
 
 Der Wechselrichter sendet seine Werte von selbst (alle ~20 s Livewerte, alle 5 min
-baut er die Verbindung neu auf). ReCT schreibt nie etwas auf den Wechselrichter.
+baut er die Verbindung neu auf). Der Server schreibt nie etwas auf den Wechselrichter.
 
 Master/Slave-Anlagen: Nur der Master verbindet sich mit ReCT, wie beim alten Portal.
 Die Werte der Slaves (PV, Batterie, SOC) liefert der Master nicht von selbst; ReCT fragt
@@ -49,6 +58,26 @@ in `.env` wieder leeren: Das Passwort steht dort im Klartext und wird nicht mehr
 Der Wechselrichter muss als Portal-Server den Hostnamen deines Servers (Port 8899)
 eingetragen haben (`wifi.server_ip`). Dieser Hostname darf **nicht** über Cloudflare
 laufen (DNS only), weil Cloudflare kein rohes TCP auf 8899 durchreicht.
+
+Die Hersteller-App übernimmt eine geänderte Portal-Adresse nicht zuverlässig. Deshalb gibt es
+`tools/redirect.py`. Es läuft auf einem Rechner im selben Netz wie der Wechselrichter
+(bei Master/Slave-Anlagen nur der **Master**) und braucht Python 3.9 oder neuer:
+
+```sh
+pip install -r tools/requirements.txt
+python tools/redirect.py 192.168.1.50 --show                         # nur lesen
+python tools/redirect.py 192.168.1.50 --server rect.example.org      # umstellen
+python tools/redirect.py 192.168.1.50 --restore rect-backup-....json # zurück
+```
+
+Das Tool zeigt die aktuellen Werte, fragt vor dem Schreiben nach und sichert die alten Werte
+in einer Datei `rect-backup-<Seriennummer>-<Zeit>.json`. Es schreibt ausschließlich
+`wifi.server_ip`, `wifi.server_port` und `wifi.connect_to_server` und liest sie danach zurück.
+
+**Danach unbedingt:** In der Hersteller-App die Netzwerkeinstellungen des Wechselrichters
+öffnen und einmal unverändert speichern (die App meldet Schreiben und Flashen). Erst dann
+sind die Werte dauerhaft; sonst kehrt nach einem Neustart die alte Adresse zurück. Wenige
+Minuten später meldet das Server-Log `new inverter <Seriennummer>`.
 
 ## Anlage koppeln
 
@@ -117,16 +146,13 @@ Alle Texte der Weboberfläche liegen in `server/static/assets/i18n/`: eine JSON-
 Sprache (`de.json`, `en.json`), dazu `index.json` mit der Liste für die Sprachauswahl.
 Neue Sprache: `en.json` kopieren, z. B. als `fr.json`, übersetzen und in `index.json`
 eintragen (`"fr": "Français"`). Fehlende Schlüssel fallen auf Englisch zurück. Die
-Sprache wählt man bei der Anmeldung oder im Menü; ohne Auswahl gilt die Browsersprache.
+Sprache wählt man unten auf jeder Seite; ohne Auswahl gilt die Browsersprache. Dort steht
+auch die Version (`ReCT <hash>`): Der Server berechnet sie beim Start aus den Dateien und
+hängt sie an alle Links, damit nach einem Update kein Browser, Handy oder Cloudflare-Cache
+alte Dateien ausliefert.
 
-## Mitschnitt (Protokollforschung)
+## Lizenz
 
-`capture/` schneidet die Portal-Verbindung roh mit. **Achtung:** Die Mitschnitte enthalten
-alles, was der Wechselrichter sendet, auch `wifi.password` (WLAN-Passwort) und alle
-Seriennummern. Nicht weitergeben, nach der Auswertung löschen.
-
-```sh
-docker compose stop rect
-docker compose --profile capture up -d capture
-docker compose run --rm -v ./capture/analyze.py:/analyze.py capture python /analyze.py
-```
+[AGPL-3.0](LICENSE). Wer ReCT verändert und als Dienst für andere betreibt, muss den
+geänderten Quelltext ebenfalls veröffentlichen. ReCT nutzt
+[rctclient](https://github.com/svalouch/python-rctclient) (GPL-3.0).
