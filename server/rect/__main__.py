@@ -1,0 +1,62 @@
+"""Start ingest (TCP 8899) and web interface (8021) in one process."""
+
+import asyncio
+import logging
+import signal
+import time
+
+from aiohttp import web
+
+from . import auth, config
+from .db import Database
+from .ingest import Connection
+from .live import Hub
+from .web import make_app
+
+log = logging.getLogger("rect")
+
+
+def bootstrap_admin(db: Database) -> None:
+    if db.one("SELECT 1 FROM users LIMIT 1"):
+        return
+    if len(config.ADMIN_PASSWORD) < 8:
+        log.warning("no account exists: set ADMIN_PASSWORD (8+ characters) in .env and restart")
+        return
+    db.run(
+        "INSERT INTO users (username, password_hash, is_admin, created_at) VALUES (?, ?, 1, ?)",
+        config.ADMIN_USERNAME, auth.hash_password(config.ADMIN_PASSWORD), int(time.time()),
+    )
+    log.info("created admin account %s", config.ADMIN_USERNAME)
+
+
+async def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    config.DATA_DIR.mkdir(parents=True, exist_ok=True)
+    db = Database(config.DATA_DIR / "rect.db")
+    bootstrap_admin(db)
+    hub = Hub(db)
+
+    ingest = await asyncio.start_server(
+        lambda reader, writer: Connection(hub, reader, writer).run(), "0.0.0.0", config.INGEST_PORT
+    )
+    runner = web.AppRunner(make_app(db, hub), access_log=None)
+    await runner.setup()
+    await web.TCPSite(runner, "0.0.0.0", config.WEB_PORT).start()
+    log.info("ingest on :%d, web on :%d", config.INGEST_PORT, config.WEB_PORT)
+
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        loop.add_signal_handler(sig, stop.set)
+    ticker = asyncio.create_task(hub.run())
+    await stop.wait()
+
+    hub.flush_all()  # keep the running 5-minute bucket
+    ticker.cancel()
+    ingest.close()
+    await runner.cleanup()
+    log.info("stopped")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

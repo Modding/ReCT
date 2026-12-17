@@ -1,0 +1,3 @@
+aiohttp>=3.9,<4
+rctclient==0.0.3
+tzdata

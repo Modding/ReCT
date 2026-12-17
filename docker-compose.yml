@@ -1,7 +1,28 @@
 services:
-  capture:
-    build: ./capture
+  rect:
+    build: ./server
     restart: unless-stopped
+    env_file: .env
+    ports:
+      # Portal connection of the inverters (raw TCP, not through Cloudflare).
+      - "8899:8899"
+      # Web interface, reached through the reverse proxy.
+      - "${WEB_PUBLISH:-127.0.0.1:8021}:8021"
+    volumes:
+      - rect-data:/data
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # Raw capture of the portal connection, for protocol research only.
+  # Uses port 8899 as well: stop "rect" first, then
+  #   docker compose --profile capture up -d capture
+  capture:
+    profiles: ["capture"]
+    build: ./capture
+    restart: "no"
     ports:
       - "8899:8899"
     environment:
@@ -9,3 +30,11 @@ services:
       READ_ENABLED: "false"
     volumes:
       - ./captures:/captures
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  rect-data:
