@@ -339,3 +339,14 @@ label.check { display: flex; align-items: center; gap: 8px; color: var(--text); 
 .chip-plain { padding: 2px 10px; }
 .share-form { margin-top: 14px; }
 .chip-x { border: 0; background: none; cursor: pointer; font-size: 16px; line-height: 1; padding: 0 4px; color: var(--muted); }
+
+/* API keys */
+.key { border-top: 1px solid var(--line); padding: 10px 0; }
+.key:first-of-type { border-top: 0; }
+.key-locked strong { color: var(--muted); }
+.token { flex: 1; min-width: 0; }
+fieldset { border: 0; padding: 0; margin: 10px 0; }
+legend { font-size: 13px; color: var(--muted); margin-bottom: 4px; }
+pre.code { overflow-x: auto; white-space: pre; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin: 8px 0 0; }
+.admin-keys { margin-top: 6px; }
+.admin-keys summary { cursor: pointer; font-size: 13px; color: var(--muted); }

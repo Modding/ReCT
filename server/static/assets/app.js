@@ -305,6 +305,7 @@ function render() {
           ${item("pair", t("menu.pair"))}
           ${state.sn ? item("share", t("menu.share")) : ""}
           ${item("password", t("menu.password"))}
+          ${state.me.api || state.me.api_keys ? item("keys", t("menu.keys")) : ""}
           ${state.me.is_admin ? item("admin", t("menu.admin")) : ""}
           <button class="menu-item" data-action="logout">${t("menu.logout", { name: esc(state.me.username) })}</button>
         </nav>`
@@ -325,6 +326,7 @@ function renderView() {
     pair: renderPair,
     share: renderShare,
     password: renderPassword,
+    keys: renderKeys,
     admin: renderAdmin,
   };
   if (!state.sn && LIVE_VIEWS.includes(state.view)) return renderEmpty();
@@ -791,9 +793,98 @@ function renderPassword() {
     </section>`;
 }
 
+function keyScope(key, label) {
+  if (key.inverters === "all") return t("keys.all_short");
+  return key.inverters.map(label).join(", ") || "–";
+}
+
+function keyRow(key, label, actionPrefix, extra = "") {
+  const now = Date.now() / 1000;
+  const used = key.last_used_at ? t("keys.last_used", { when: ago(now - key.last_used_at) }) : t("keys.never_used");
+  const formats = [key.json ? "JSON" : "", key.metrics ? "Prometheus" : ""].filter(Boolean).join(" + ");
+  return `
+    <div class="key${key.disabled ? " key-locked" : ""}">
+      <div class="row"><strong>${esc(key.name)}</strong> <span class="mono muted">${esc(key.prefix)}…</span>
+        ${key.disabled ? `<span class="badge warn">${t("keys.locked")}</span>` : ""}</div>
+      <small class="muted">${esc(formats)} · ${esc(keyScope(key, label))} · ${used}</small>
+      <div class="row">
+        <button class="btn small" data-action="${actionPrefix}-lock" data-key="${key.id}" data-disabled="${key.disabled ? 0 : 1}">${t(key.disabled ? "keys.unlock" : "keys.lock")}</button>
+        <button class="btn small danger" data-action="${actionPrefix}-delete" data-key="${key.id}" data-name="${esc(key.name)}"${extra}>${t("keys.delete")}</button>
+      </div>
+    </div>`;
+}
+
+async function renderKeys() {
+  content().innerHTML = `<section class="card muted center">${t("common.loading")}</section>`;
+  const res = await api("/api/keys");
+  if (state.view !== "keys") return;
+  const inverters = state.me.inverters;
+  const label = (sn) => {
+    const inv = inverters.find((i) => i.sn === sn);
+    return inv && inv.name ? `${inv.name} (${sn})` : sn;
+  };
+  const token = state.newToken;
+  state.newToken = null;
+  const origin = location.origin;
+  content().innerHTML = `
+    ${token
+      ? `<section class="card">
+          <h2>${t("keys.title")}</h2>
+          <p><strong>${t("keys.created")}</strong></p>
+          <div class="row"><input class="mono token" readonly value="${esc(token)}" aria-label="${esc(t("keys.title"))}">
+            <button class="btn small primary" data-action="copy-token">${t("keys.copy")}</button></div>
+        </section>`
+      : ""}
+    <section class="card">
+      <h2>${t("keys.list")}</h2>
+      ${res.allowed ? "" : `<p class="muted">${t("keys.not_allowed")}</p>`}
+      ${res.keys.map((k) => keyRow(k, label, "key")).join("") || `<p class="muted">${t("keys.none")}</p>`}
+    </section>
+    ${res.allowed
+      ? `<section class="card">
+          <h2>${t("keys.new")}</h2>
+          <p class="muted hint">${t("keys.intro")}</p>
+          <form data-form="api-key">
+            <label>${t("keys.name")}<input name="name" required maxlength="64" autocomplete="off" placeholder="${esc(t("keys.name_placeholder"))}"></label>
+            <fieldset>
+              <legend>${t("keys.inverters")}</legend>
+              <label class="check"><input name="all" type="checkbox" data-change="key-all" checked> ${t("keys.all")}</label>
+              ${inverters
+                .map((i) => `<label class="check"><input name="sn" type="checkbox" value="${esc(i.sn)}" disabled> ${esc(label(i.sn))}</label>`)
+                .join("")}
+            </fieldset>
+            <fieldset>
+              <legend>${t("keys.formats")}</legend>
+              <label class="check"><input name="json" type="checkbox" checked> ${t("keys.json")}</label>
+              <label class="check"><input name="metrics" type="checkbox"> ${t("keys.metrics")}</label>
+            </fieldset>
+            <button class="btn primary" type="submit">${t("keys.create")}</button>
+          </form>
+        </section>
+        <section class="card">
+          <h2>${t("keys.usage")}</h2>
+          <p class="muted hint">${esc(t("keys.usage_text"))}</p>
+          <pre class="mono code">GET ${esc(origin)}/api/v1/inverters
+GET ${esc(origin)}/api/v1/inverters/&lt;sn&gt;/live
+GET ${esc(origin)}/api/v1/inverters/&lt;sn&gt;/day?date=YYYY-MM-DD
+GET ${esc(origin)}/api/v1/inverters/&lt;sn&gt;/month?month=YYYY-MM
+GET ${esc(origin)}/api/v1/metrics</pre>
+        </section>`
+      : ""}`;
+}
+
+async function refreshKeysCount() {
+  state.me = await api("/api/me");
+}
+
 async function renderAdmin() {
   content().innerHTML = `<section class="card muted center">${t("common.loading")}</section>`;
-  const [users, inverters, legal] = await Promise.all([api("/api/admin/users"), api("/api/admin/inverters"), api("/api/admin/legal")]);
+  const [users, inverters, legal, apiSettings] = await Promise.all([
+    api("/api/admin/users"),
+    api("/api/admin/inverters"),
+    api("/api/admin/legal"),
+    api("/api/admin/api"),
+  ]);
   if (state.view !== "admin") return;
   const label = (sn) => {
     const inv = inverters.find((i) => i.sn === sn);
@@ -808,7 +899,9 @@ async function renderAdmin() {
         .map(
           (u) => `
         <div class="admin-user">
-          <div class="row"><strong>${esc(u.username)}</strong>${u.is_admin ? ` <span class="badge idle">${t("admin.admin_badge")}</span>` : ""}</div>
+          <div class="row"><strong>${esc(u.username)}</strong>${u.is_admin ? ` <span class="badge idle">${t("admin.admin_badge")}</span>` : ""}${
+            apiSettings.mode === "selected" && u.api_enabled ? ` <span class="badge ok">${t("admin.api_badge")}</span>` : ""
+          }</div>
           <div class="chips">${
             u.inverters
               .map((sn) => `<span class="chip">${esc(label(sn))}<button class="chip-x" data-action="admin-unlink" data-user="${u.id}" data-sn="${esc(sn)}" aria-label="${esc(t("admin.remove_link"))}">×</button></span>`)
@@ -820,8 +913,16 @@ async function renderAdmin() {
             : ""}
           <div class="row">
             <button class="btn small" data-action="admin-reset" data-user="${u.id}" data-name="${esc(u.username)}">${t("admin.reset")}</button>
+            ${apiSettings.mode === "selected"
+              ? `<button class="btn small" data-action="admin-api-user" data-user="${u.id}" data-enabled="${u.api_enabled ? 0 : 1}">${t(u.api_enabled ? "admin.api_revoke" : "admin.api_grant")}</button>`
+              : ""}
             ${u.id !== state.me.id ? `<button class="btn small danger" data-action="admin-delete" data-user="${u.id}" data-name="${esc(u.username)}">${t("admin.delete")}</button>` : ""}
           </div>
+          ${u.api_keys.length
+            ? `<details class="admin-keys"><summary>${t("admin.api_keys")} (${u.api_keys.length})</summary>${u.api_keys
+                .map((k) => keyRow(k, label, "admin-key", ` data-user-name="${esc(u.username)}"`))
+                .join("")}</details>`
+            : ""}
         </div>`
         )
         .join("")}
@@ -848,6 +949,16 @@ async function renderAdmin() {
             )
             .join("")}</table>`
         : `<p class="muted">${t("admin.none_connected")}</p>`}
+    </section>
+    <section class="card">
+      <h2>${t("admin.api_title")}</h2>
+      <p class="muted hint">${t("admin.api_help")}</p>
+      <form data-form="admin-api">
+        <label>${t("admin.api_mode")}<select name="mode">${["off", "all", "selected"]
+          .map((m) => `<option value="${m}"${apiSettings.mode === m ? " selected" : ""}>${t(`admin.api_mode_${m}`)}</option>`)
+          .join("")}</select></label>
+        <button class="btn primary" type="submit">${t("admin.api_save")}</button>
+      </form>
     </section>
     <section class="card">
       <h2>${t("legal.title")}</h2>
@@ -898,6 +1009,27 @@ const forms = {
     const res = await api("/api/admin/legal", { method: "POST", body: data });
     state.config.legal = res.legal;
     toast(t("legal.saved"));
+    render();
+  },
+  async "api-key"(data, form) {
+    const all = form.elements.all.checked;
+    const res = await api("/api/keys", {
+      method: "POST",
+      body: {
+        name: data.name,
+        inverters: all ? "all" : [...form.querySelectorAll('input[name="sn"]:checked')].map((el) => el.value),
+        json: form.elements.json.checked,
+        metrics: form.elements.metrics.checked,
+      },
+    });
+    state.newToken = res.token;
+    await refreshKeysCount();
+    render();
+  },
+  async "admin-api"(data) {
+    await api("/api/admin/api", { method: "POST", body: { mode: data.mode } });
+    toast(t("admin.api_saved"));
+    await refreshKeysCount();
     render();
   },
   async "admin-create"(data, form) {
@@ -958,6 +1090,40 @@ const actions = {
     await api(`/api/admin/users/${el.dataset.user}/password`, { method: "POST", body: { password } });
     toast(t("admin.reset_done"));
   },
+  async "copy-token"() {
+    const input = document.querySelector("input.token");
+    try {
+      await navigator.clipboard.writeText(input.value);
+    } catch {
+      input.select();
+      document.execCommand("copy");
+    }
+    toast(t("keys.copied"));
+  },
+  async "key-lock"(el) {
+    await api(`/api/keys/${el.dataset.key}`, { method: "POST", body: { disabled: el.dataset.disabled === "1" } });
+    await renderKeys();
+  },
+  async "key-delete"(el) {
+    if (!confirm(t("keys.delete_confirm", { name: el.dataset.name }))) return;
+    await api(`/api/keys/${el.dataset.key}`, { method: "DELETE" });
+    await refreshKeysCount();
+    if (state.me.api || state.me.api_keys) await renderKeys();
+    else setView("live");
+  },
+  async "admin-key-lock"(el) {
+    await api(`/api/admin/keys/${el.dataset.key}`, { method: "POST", body: { disabled: el.dataset.disabled === "1" } });
+    await renderAdmin();
+  },
+  async "admin-key-delete"(el) {
+    if (!confirm(t("admin.key_delete_confirm", { name: el.dataset.name, user: el.dataset.userName }))) return;
+    await api(`/api/admin/keys/${el.dataset.key}`, { method: "DELETE" });
+    await refreshAfterAdminChange();
+  },
+  async "admin-api-user"(el) {
+    await api(`/api/admin/users/${el.dataset.user}/api`, { method: "POST", body: { enabled: el.dataset.enabled === "1" } });
+    await refreshAfterAdminChange();
+  },
   async "admin-delete"(el) {
     if (!confirm(t("admin.delete_confirm", { name: el.dataset.name }))) return;
     await api(`/api/admin/users/${el.dataset.user}`, { method: "DELETE" });
@@ -968,7 +1134,8 @@ const actions = {
 async function refreshAfterAdminChange() {
   await renderAdmin();
   const me = await api("/api/me");
-  const changed = JSON.stringify(me.inverters) !== JSON.stringify(state.me.inverters);
+  const changed =
+    JSON.stringify(me.inverters) !== JSON.stringify(state.me.inverters) || me.api !== state.me.api || me.api_keys !== state.me.api_keys;
   state.me = me;
   if (changed) {
     const sns = me.inverters.map((i) => i.sn);
@@ -1015,6 +1182,8 @@ document.addEventListener("change", (event) => {
     localStorage.setItem("rect.sn", state.sn);
     closeStream();
     setView(state.view);
+  } else if (el.dataset.change === "key-all") {
+    el.form.querySelectorAll('input[name="sn"]').forEach((box) => (box.disabled = el.checked));
   } else if (el.dataset.change === "day" && el.value) {
     state.day = el.value;
     renderHistory().catch((err) => toast(err.message));

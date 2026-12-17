@@ -33,7 +33,8 @@
     "share": "Share system",
     "password": "Change password",
     "admin": "Administration",
-    "logout": "Sign out ({name})"
+    "logout": "Sign out ({name})",
+    "keys": "API keys"
   },
   "tabs": {
     "live": "Live",
@@ -142,6 +143,35 @@
     "submit": "Save",
     "done": "Password changed"
   },
+  "keys": {
+    "title": "API keys",
+    "intro": "With an API key, your own programs read the data of your systems, e.g. Grafana, Home Assistant or a script. Keys can only read, never change anything.",
+    "not_allowed": "API access is not enabled for your account. Existing keys do not work until the administrator enables it.",
+    "new": "New key",
+    "name": "Name",
+    "name_placeholder": "e.g. Grafana",
+    "inverters": "Systems",
+    "all": "All my systems, including ones shared with me later",
+    "formats": "Allowed for",
+    "json": "JSON API (/api/v1/…)",
+    "metrics": "Prometheus (/api/v1/metrics)",
+    "create": "Create key",
+    "created": "Copy the key now. It is shown only this once.",
+    "copy": "Copy",
+    "copied": "Key copied.",
+    "list": "Your keys",
+    "none": "No keys yet.",
+    "all_short": "all systems",
+    "locked": "locked",
+    "last_used": "last used {when}",
+    "never_used": "never used",
+    "lock": "Lock",
+    "unlock": "Unlock",
+    "delete": "Delete",
+    "delete_confirm": "Delete key “{name}”? Programs using it lose access immediately.",
+    "usage": "Usage",
+    "usage_text": "Send the key in the header Authorization: Bearer <key>. At most 60 requests per minute; new values arrive about every 20 seconds."
+  },
   "admin": {
     "users": "Users",
     "admin_badge": "ADMIN",
@@ -163,7 +193,20 @@
     "inverters": "Systems",
     "none_connected": "No system connected yet.",
     "online": "ONLINE",
-    "offline": "OFFLINE"
+    "offline": "OFFLINE",
+    "api_title": "API access",
+    "api_help": "Users create read-only API keys for their own systems. Turning access off or revoking it blocks existing keys at once without deleting them.",
+    "api_mode": "Access",
+    "api_mode_off": "Off",
+    "api_mode_all": "All users",
+    "api_mode_selected": "Only users I enable",
+    "api_save": "Save",
+    "api_saved": "API access saved.",
+    "api_grant": "Enable API",
+    "api_revoke": "Revoke API",
+    "api_badge": "API",
+    "api_keys": "API keys",
+    "key_delete_confirm": "Delete key “{name}” of {user}?"
   },
   "legal": {
     "title": "Legal notice and privacy policy",
@@ -195,7 +238,17 @@
     "user_not_found": "User not found",
     "cannot_delete_self": "You cannot delete your own account",
     "invalid_url": "The link must start with http:// or https://",
-    "legal_too_long": "The text is too long (at most 50,000 characters)"
+    "legal_too_long": "The text is too long (at most 50,000 characters)",
+    "api_disabled": "API access is not enabled for this account.",
+    "api_key_disabled": "This API key is locked.",
+    "api_key_invalid": "Invalid API key.",
+    "api_key_limit": "At most 20 keys per account.",
+    "api_key_name_invalid": "The name must be 1 to 64 characters long.",
+    "api_key_no_format": "Choose at least one use: JSON or Prometheus.",
+    "api_key_no_inverter": "Choose at least one system.",
+    "api_key_not_found": "API key not found.",
+    "api_scope": "This key is not allowed for this endpoint.",
+    "too_many_requests": "Too many requests. Try again in a minute."
   },
   "faults": {
     "label": "Fault {code}: {text}",

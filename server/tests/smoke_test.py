@@ -18,11 +18,11 @@ from rctclient.registry import REGISTRY  # noqa: E402
 from rctclient.types import Command  # noqa: E402
 from rctclient.utils import encode_value  # noqa: E402
 
-from rect import config, live  # noqa: E402
+from rect import apikeys, config, live  # noqa: E402
 from rect.__main__ import bootstrap_admin  # noqa: E402
 from rect.db import Database  # noqa: E402
 from rect.ingest import Connection  # noqa: E402
-from rect.web import make_app  # noqa: E402
+from rect.web import login_limiter, make_app  # noqa: E402
 
 VALUES = {
     "battery.soc": 0.65,
@@ -264,6 +264,114 @@ async def main():
         check(r.status == 404, "legal page without HTML -> 404")
         r = await anon.get("/api/admin/legal")
         check(r.status == 401, "legal settings need login")
+
+    # API keys: admin mode, per-user access, scope, formats, lock and delete
+    async with TestClient(TestServer(make_app(db, hub))) as admin, TestClient(TestServer(make_app(db, hub))) as papa:
+        await admin.post("/api/login", json={"username": "admin", "password": "adminpass1"})
+        login_limiter.reset("papa")  # blocked by the limiter test above
+        await papa.post("/api/login", json={"username": "papa", "password": "papapass1"})
+        papa_id = db.one("SELECT id FROM users WHERE username = 'papa'")["id"]
+        me = await (await papa.get("/api/me")).json()
+        check(me["api"] is False and me["api_keys"] == 0, "API off by default")
+        r = await papa.post("/api/keys", json={"name": "x", "inverters": "all", "json": True})
+        check(r.status == 403 and (await r.json())["error"] == "api_disabled", "no keys while API is off")
+        r = await papa.post("/api/admin/api", json={"mode": "all"})
+        check(r.status == 403, "only the admin sets the API mode")
+        await admin.post("/api/admin/api", json={"mode": "selected"})
+        r = await papa.post("/api/keys", json={"name": "x", "inverters": "all", "json": True})
+        check(r.status == 403, "mode selected: user without access gets no key")
+        await admin.post(f"/api/admin/users/{papa_id}/api", json={"enabled": True})
+        check((await (await papa.get("/api/me")).json())["api"] is True, "admin grants API access")
+
+        r = await papa.post("/api/keys", json={"name": "x", "inverters": "all", "json": False, "metrics": False})
+        check((await r.json())["error"] == "api_key_no_format", "key needs a format")
+        r = await papa.post("/api/keys", json={"name": "x", "inverters": [], "json": True})
+        check((await r.json())["error"] == "api_key_no_inverter", "key needs inverters")
+        r = await papa.post("/api/keys", json={"name": "x", "inverters": ["0000A000000099"], "json": True})
+        check(r.status == 404, "key cannot select a foreign inverter")
+        r = await papa.post("/api/keys", json={"name": "Grafana", "inverters": ["0000A000000001"], "json": True})
+        json_key = (await r.json())["token"]
+        check(json_key.startswith("rect_") and len(json_key) > 40, "JSON key created")
+        stored = db.one("SELECT token_hash, prefix FROM api_keys WHERE name = 'Grafana'")
+        check(json_key not in stored["token_hash"] and json_key.startswith(stored["prefix"]), "key stored only as hash")
+        r = await papa.post("/api/keys", json={"name": "Prometheus", "inverters": "all", "metrics": True})
+        metrics_key = (await r.json())["token"]
+
+        async with TestClient(TestServer(make_app(db, hub))) as anon:
+            def bearer(token):
+                return {"Authorization": f"Bearer {token}"}
+            r = await anon.get("/api/v1/inverters")
+            check(r.status == 401 and (await r.json())["error"] == "api_key_invalid", "v1 without key -> 401")
+            r = await anon.get("/api/v1/inverters", headers=bearer("rect_wrong"))
+            check(r.status == 401, "v1 with unknown key -> 401")
+            r = await papa.get("/api/v1/inverters")
+            check(r.status == 401, "v1 ignores the session cookie")
+            invs = await (await anon.get("/api/v1/inverters", headers=bearer(json_key))).json()
+            check([i["sn"] for i in invs] == ["0000A000000001"], f"v1 inverters {invs}")
+            snap = await (await anon.get("/api/v1/inverters/0000A000000001/live", headers=bearer(json_key))).json()
+            check(snap["power"]["grid"] == -68.0, "v1 live")
+            day = await (await anon.get("/api/v1/inverters/0000A000000001/day?date=2025-12-16", headers=bearer(json_key))).json()
+            check(len(day["rows"]) == 1, "v1 day")
+            month = await (await anon.get("/api/v1/inverters/0000A000000001/month?month=2025-12", headers=bearer(json_key))).json()
+            check(len(month["rows"]) == 1, "v1 month")
+            r = await anon.get("/api/v1/metrics", headers=bearer(json_key))
+            check(r.status == 403 and (await r.json())["error"] == "api_scope", "JSON key cannot read metrics")
+            r = await anon.get("/api/v1/inverters", headers=bearer(metrics_key))
+            check(r.status == 403, "metrics key cannot read JSON")
+            r = await anon.get("/api/v1/metrics", headers=bearer(metrics_key))
+            body = await r.text()
+            check(r.status == 200 and r.headers["Content-Type"].startswith("text/plain; version=0.0.4"), "metrics content type")
+            check('rect_power_watts{inverter="0000A000000001",source="grid"} -68.0' in body, "metrics grid power")
+            check('rect_fault_active{inverter="0000A000000001",code="67"} 1.0' in body, "metrics fault")
+            check('rect_device_pv_watts{inverter="0000A000000001",device="0000A000000002",role="slave"}' in body, "metrics slave device")
+            check("# TYPE rect_power_watts gauge" in body and body.count("# TYPE rect_power_watts") == 1, "metrics families")
+
+            keys = (await (await papa.get("/api/keys")).json())["keys"]
+            grafana = next(k for k in keys if k["name"] == "Grafana")
+            check(grafana["inverters"] == ["0000A000000001"] and grafana["last_used_at"], f"key listed {grafana}")
+            # user locks and unlocks a key
+            await papa.post(f"/api/keys/{grafana['id']}", json={"disabled": True})
+            r = await anon.get("/api/v1/inverters", headers=bearer(json_key))
+            check(r.status == 401 and (await r.json())["error"] == "api_key_disabled", "locked key -> 401")
+            await papa.post(f"/api/keys/{grafana['id']}", json={"disabled": False})
+            r = await anon.get("/api/v1/inverters", headers=bearer(json_key))
+            check(r.status == 200, "unlocked key works")
+            # admin locks a user's key; the user cannot touch keys of others
+            await admin.post(f"/api/admin/keys/{grafana['id']}", json={"disabled": True})
+            r = await anon.get("/api/v1/inverters", headers=bearer(json_key))
+            check(r.status == 401, "admin locks a user's key")
+            await admin.post("/api/admin/users/1/api", json={"enabled": True})
+            await admin.post("/api/keys", json={"name": "own", "inverters": "all", "json": True})
+            own_id = db.one("SELECT id FROM api_keys WHERE name = 'own'")["id"]
+            r = await papa.delete(f"/api/keys/{own_id}")
+            check(r.status == 404, "user cannot delete another user's key")
+            users = await (await admin.get("/api/admin/users")).json()
+            papa_row = next(u for u in users if u["username"] == "papa")
+            check(papa_row["api_enabled"] and len(papa_row["api_keys"]) == 2, "admin sees users' keys")
+            # revoking access blocks existing keys without deleting them
+            await admin.post(f"/api/admin/users/{papa_id}/api", json={"enabled": False})
+            r = await anon.get("/api/v1/metrics", headers=bearer(metrics_key))
+            check(r.status == 403 and (await r.json())["error"] == "api_disabled", "revoked access blocks keys")
+            await admin.post("/api/admin/api", json={"mode": "all"})
+            r = await anon.get("/api/v1/metrics", headers=bearer(metrics_key))
+            check(r.status == 200, "mode all: every user's keys work")
+            # unlinking the inverter removes it from every key of that user
+            await admin.delete(f"/api/admin/links/{papa_id}/0000A000000001")
+            body = await (await anon.get("/api/v1/metrics", headers=bearer(metrics_key))).text()
+            check("0000A000000001" not in body, "unlinked inverter drops out of the key")
+            # rate limit per key
+            statuses = [(await anon.get("/api/v1/metrics", headers=bearer(metrics_key))).status for _ in range(60)]
+            check(statuses[-1] == 429, f"rate limit per key ({statuses[-3:]})")
+            # deleting: user and admin
+            await papa.delete(f"/api/keys/{grafana['id']}")
+            metrics_id = db.one("SELECT id FROM api_keys WHERE name = 'Prometheus'")["id"]
+            r = await admin.delete(f"/api/admin/keys/{metrics_id}")
+            check(r.status == 200 and apikeys.count(db, papa_id) == 0, "user and admin delete keys")
+            r = await anon.get("/api/v1/metrics", headers=bearer(metrics_key))
+            check(r.status == 401, "deleted key -> 401")
+            await admin.post("/api/admin/api", json={"mode": "off"})
+            r = await admin.get("/api/admin/api")
+            check((await r.json())["mode"] == "off", "API mode stored")
 
     # language files: same keys everywhere, every API error code translated
     import re

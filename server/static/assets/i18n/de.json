@@ -33,7 +33,8 @@
     "share": "Anlage teilen",
     "password": "Passwort ändern",
     "admin": "Verwaltung",
-    "logout": "Abmelden ({name})"
+    "logout": "Abmelden ({name})",
+    "keys": "API-Schlüssel"
   },
   "tabs": {
     "live": "Live",
@@ -142,6 +143,35 @@
     "submit": "Speichern",
     "done": "Passwort geändert"
   },
+  "keys": {
+    "title": "API-Schlüssel",
+    "intro": "Mit einem API-Schlüssel lesen eigene Programme die Daten deiner Anlagen, z. B. Grafana, Home Assistant oder ein Skript. Schlüssel können nur lesen, nie etwas ändern.",
+    "not_allowed": "API-Zugriff ist für dein Konto nicht freigeschaltet. Vorhandene Schlüssel funktionieren erst wieder, wenn der Admin ihn freigibt.",
+    "new": "Neuer Schlüssel",
+    "name": "Name",
+    "name_placeholder": "z. B. Grafana",
+    "inverters": "Anlagen",
+    "all": "Alle meine Anlagen, auch später mit mir geteilte",
+    "formats": "Erlaubt für",
+    "json": "JSON-API (/api/v1/…)",
+    "metrics": "Prometheus (/api/v1/metrics)",
+    "create": "Schlüssel erzeugen",
+    "created": "Schlüssel jetzt kopieren. Er wird nur dieses eine Mal angezeigt.",
+    "copy": "Kopieren",
+    "copied": "Schlüssel kopiert.",
+    "list": "Deine Schlüssel",
+    "none": "Noch keine Schlüssel.",
+    "all_short": "alle Anlagen",
+    "locked": "gesperrt",
+    "last_used": "zuletzt genutzt {when}",
+    "never_used": "nie genutzt",
+    "lock": "Sperren",
+    "unlock": "Entsperren",
+    "delete": "Löschen",
+    "delete_confirm": "Schlüssel „{name}“ löschen? Programme, die ihn nutzen, verlieren sofort den Zugriff.",
+    "usage": "Nutzung",
+    "usage_text": "Den Schlüssel im Header Authorization: Bearer <Schlüssel> mitschicken. Höchstens 60 Anfragen pro Minute; neue Werte kommen etwa alle 20 Sekunden."
+  },
   "admin": {
     "users": "Benutzer",
     "admin_badge": "ADMIN",
@@ -163,7 +193,20 @@
     "inverters": "Anlagen",
     "none_connected": "Noch keine Anlage verbunden.",
     "online": "ONLINE",
-    "offline": "OFFLINE"
+    "offline": "OFFLINE",
+    "api_title": "API-Zugriff",
+    "api_help": "Nutzer erzeugen nur lesende API-Schlüssel für ihre eigenen Anlagen. Zugriff ausschalten oder entziehen sperrt vorhandene Schlüssel sofort, ohne sie zu löschen.",
+    "api_mode": "Zugriff",
+    "api_mode_off": "Aus",
+    "api_mode_all": "Alle Nutzer",
+    "api_mode_selected": "Nur freigeschaltete Nutzer",
+    "api_save": "Speichern",
+    "api_saved": "API-Zugriff gespeichert.",
+    "api_grant": "API freigeben",
+    "api_revoke": "API entziehen",
+    "api_badge": "API",
+    "api_keys": "API-Schlüssel",
+    "key_delete_confirm": "Schlüssel „{name}“ von {user} löschen?"
   },
   "legal": {
     "title": "Impressum und Datenschutz",
@@ -195,7 +238,17 @@
     "user_not_found": "Benutzer nicht gefunden",
     "cannot_delete_self": "Das eigene Konto kann nicht gelöscht werden",
     "invalid_url": "Der Link muss mit http:// oder https:// beginnen",
-    "legal_too_long": "Der Text ist zu lang (höchstens 50.000 Zeichen)"
+    "legal_too_long": "Der Text ist zu lang (höchstens 50.000 Zeichen)",
+    "api_disabled": "API-Zugriff ist für dieses Konto nicht freigeschaltet.",
+    "api_key_disabled": "Dieser API-Schlüssel ist gesperrt.",
+    "api_key_invalid": "Ungültiger API-Schlüssel.",
+    "api_key_limit": "Höchstens 20 Schlüssel pro Konto.",
+    "api_key_name_invalid": "Der Name muss 1 bis 64 Zeichen lang sein.",
+    "api_key_no_format": "Mindestens eine Nutzung wählen: JSON oder Prometheus.",
+    "api_key_no_inverter": "Mindestens eine Anlage wählen.",
+    "api_key_not_found": "API-Schlüssel nicht gefunden.",
+    "api_scope": "Dieser Schlüssel ist für diesen Endpunkt nicht freigegeben.",
+    "too_many_requests": "Zu viele Anfragen. In einer Minute erneut versuchen."
   },
   "faults": {
     "label": "Fehler {code}: {text}",

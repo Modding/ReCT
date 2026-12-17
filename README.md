@@ -101,6 +101,51 @@ later the server log shows `new inverter <serial>`.
 - Systems without a battery are assigned by the admin under "Administration".
 - Self-registration: `ALLOW_REGISTRATION=true`.
 
+## API for your own dashboards
+
+Users read the data of their systems with API keys, e.g. for Grafana, Home Assistant or
+scripts. Keys can only read.
+
+- The admin chooses under "Administration" → "API access": off (default), all users, or
+  only users the admin enables one by one.
+- Users create keys under "API keys" in the menu. Each key is valid for all of the user's
+  systems (including ones shared later) or for a selection, and for JSON, Prometheus or both.
+  The key is shown once and stored only as SHA-256.
+- Users and the admin lock, unlock and delete keys. Turning API access off or revoking it
+  for a user blocks the existing keys at once without deleting them.
+- A key never sees more than its user: a system unlinked from the user drops out of all of
+  the user's keys. At most 20 keys per user and 60 requests per key and minute.
+
+```sh
+curl -H "Authorization: Bearer rect_..." https://rect.example.org/api/v1/inverters
+```
+
+| Endpoint | Content |
+|----------|---------|
+| `GET /api/v1/inverters` | Systems of the key |
+| `GET /api/v1/inverters/<sn>/live` | Live values, devices, faults, today's totals |
+| `GET /api/v1/inverters/<sn>/day?date=YYYY-MM-DD` | 5-minute means of one day |
+| `GET /api/v1/inverters/<sn>/month?month=YYYY-MM` | Day totals of one month |
+| `GET /api/v1/metrics` | Prometheus text format |
+
+Prometheus:
+
+```yaml
+scrape_configs:
+  - job_name: rect
+    scheme: https
+    metrics_path: /api/v1/metrics
+    scrape_interval: 30s
+    authorization:
+      credentials: rect_...
+    static_configs:
+      - targets: ["rect.example.org"]
+```
+
+Metrics: `rect_power_watts{source=...}`, `rect_battery_soc_percent`, `rect_energy_today_wh{kind=...}`,
+`rect_online`, `rect_device_*` for master/slave systems and `rect_fault_active{code=...}`; each
+with the label `inverter`.
+
 ## Legal notice and privacy policy
 
 Running an instance for other people usually requires a legal notice (Impressum) and a

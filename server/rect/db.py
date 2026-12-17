@@ -9,6 +9,7 @@ CREATE TABLE IF NOT EXISTS users (
     username      TEXT    NOT NULL UNIQUE COLLATE NOCASE,
     password_hash TEXT    NOT NULL,
     is_admin      INTEGER NOT NULL DEFAULT 0,
+    api_enabled   INTEGER NOT NULL DEFAULT 0,  -- API access when the admin allows it per user
     created_at    INTEGER NOT NULL
 );
 
@@ -76,6 +77,28 @@ CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
 ) WITHOUT ROWID;
+
+-- Read-only API keys; the key itself is only stored as SHA-256.
+CREATE TABLE IF NOT EXISTS api_keys (
+    id            INTEGER PRIMARY KEY,
+    user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name          TEXT    NOT NULL,
+    token_hash    TEXT    NOT NULL UNIQUE,
+    prefix        TEXT    NOT NULL,
+    all_inverters INTEGER NOT NULL,
+    allow_json    INTEGER NOT NULL,
+    allow_metrics INTEGER NOT NULL,
+    disabled      INTEGER NOT NULL DEFAULT 0,
+    created_at    INTEGER NOT NULL,
+    last_used_at  INTEGER
+);
+
+-- Inverters of a key that is not valid for all inverters of its user.
+CREATE TABLE IF NOT EXISTS api_key_inverters (
+    key_id INTEGER NOT NULL REFERENCES api_keys(id) ON DELETE CASCADE,
+    sn     TEXT    NOT NULL REFERENCES inverters(sn) ON DELETE CASCADE,
+    PRIMARY KEY (key_id, sn)
+) WITHOUT ROWID;
 """
 
 
@@ -92,6 +115,8 @@ class Database:
         columns = {row["name"] for row in self.q("PRAGMA table_info(samples)")}
         if "pv_slave" not in columns:  # added for master/slave systems
             self.run("ALTER TABLE samples ADD COLUMN pv_slave REAL")
+        if "api_enabled" not in {row["name"] for row in self.q("PRAGMA table_info(users)")}:
+            self.run("ALTER TABLE users ADD COLUMN api_enabled INTEGER NOT NULL DEFAULT 0")
         # battery_serials was added later; seed it from the BMS serials known so far.
         self.run(
             "INSERT OR IGNORE INTO battery_serials (sn, serial) "
@@ -106,3 +131,17 @@ class Database:
 
     def run(self, sql: str, *args) -> sqlite3.Cursor:
         return self.conn.execute(sql, args)
+
+    def setting(self, key: str) -> str:
+        row = self.one("SELECT value FROM settings WHERE key = ?", key)
+        return row["value"] if row else ""
+
+    def set_setting(self, key: str, value: str) -> None:
+        """Stores a setting; an empty value removes it."""
+        if value:
+            self.run(
+                "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                key, value,
+            )
+        else:
+            self.run("DELETE FROM settings WHERE key = ?", key)

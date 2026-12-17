@@ -1,7 +1,8 @@
 """Web interface and JSON API on WEB_PORT.
 
 Login, live view (Server-Sent Events), history, pairing and the admin pages,
-plus the static web app. Meant to run behind a TLS-terminating reverse proxy.
+plus the static web app and the read-only public API for API keys (/api/v1).
+Meant to run behind a TLS-terminating reverse proxy.
 """
 
 import asyncio
@@ -16,7 +17,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-from . import auth, config
+from . import apikeys, auth, config
 from .db import Database
 from .live import BUCKET_S, DAILY_FIELDS, SAMPLE_FIELDS, SN_RE, Hub, Inverter, day_bounds
 
@@ -44,6 +45,8 @@ HUB = web.AppKey("hub", Hub)
 
 login_limiter = auth.Limiter(max_failures=5, window_s=300)
 pair_limiter = auth.Limiter(max_failures=5, window_s=900)
+# Requests per API key and minute; the inverter sends new values every 20 s anyway.
+api_limiter = auth.Limiter(max_failures=60, window_s=60)
 
 mimetypes.add_type("application/manifest+json", ".webmanifest")
 
@@ -125,7 +128,7 @@ def current_user(request: web.Request):
     if not token:
         return None
     return request.app[DB].one(
-        """SELECT u.id, u.username, u.is_admin FROM sessions s JOIN users u ON u.id = s.user_id
+        """SELECT u.id, u.username, u.is_admin, u.api_enabled FROM sessions s JOIN users u ON u.id = s.user_id
            WHERE s.token_hash = ? AND s.expires_at > ?""",
         auth.token_hash(token), int(time.time()),
     )
@@ -198,19 +201,14 @@ async def manifest(request: web.Request) -> web.FileResponse:
 # -- account ----------------------------------------------------------------
 
 
-def get_setting(db: Database, key: str) -> str:
-    row = db.one("SELECT value FROM settings WHERE key = ?", key)
-    return row["value"] if row else ""
-
-
 def legal_links(db: Database) -> dict:
     """Where the footer links point: an external URL, the built-in page, or nowhere."""
     links = {}
     for kind in LEGAL_KINDS:
-        url = get_setting(db, f"legal.{kind}.url")
+        url = db.setting(f"legal.{kind}.url")
         if url:
             links[kind] = url
-        elif get_setting(db, f"legal.{kind}.html"):
+        elif db.setting(f"legal.{kind}.html"):
             links[kind] = f"/legal/{kind}"
     return links
 
@@ -225,7 +223,7 @@ async def legal_page(request: web.Request) -> web.Response:
     """Imprint or privacy policy as entered by the admin. Public: required without login.
     The HTML comes from the admin; the CSP blocks scripts and inline styles in it."""
     kind = request.match_info["kind"]
-    content = get_setting(request.app[DB], f"legal.{kind}.html") if kind in LEGAL_KINDS else ""
+    content = request.app[DB].setting(f"legal.{kind}.html") if kind in LEGAL_KINDS else ""
     if not content:
         raise web.HTTPNotFound()
     page = (
@@ -294,8 +292,16 @@ async def me(request: web.Request) -> web.Response:
     rows = request.app[DB].q("SELECT sn FROM user_inverters WHERE user_id = ?", user["id"])
     inverters = [hub.summary(inv) for inv in (hub.get(r["sn"]) for r in rows) if inv]
     inverters.sort(key=lambda i: (i["name"] or i["sn"]).lower())
+    db = request.app[DB]
     return web.json_response(
-        {"id": user["id"], "username": user["username"], "is_admin": bool(user["is_admin"]), "inverters": inverters}
+        {
+            "id": user["id"],
+            "username": user["username"],
+            "is_admin": bool(user["is_admin"]),
+            "inverters": inverters,
+            "api": apikeys.allowed(db, user),
+            "api_keys": apikeys.count(db, user["id"]),
+        }
     )
 
 
@@ -406,39 +412,168 @@ async def details(request: web.Request) -> web.Response:
     return web.json_response(request.app[HUB].details(inv))
 
 
-async def day_history(request: web.Request) -> web.Response:
-    inv = inverter_for(request, require_user(request))
+def day_data(db: Database, sn: str, requested: str) -> dict:
+    """5-minute means of one day (?date=YYYY-MM-DD, default today)."""
     try:
-        day = date.fromisoformat(request.query.get("date", ""))
+        day = date.fromisoformat(requested)
     except ValueError:
         day = datetime.now(config.TZ).date()
     start, end = day_bounds(day)
-    rows = request.app[DB].q(
+    rows = db.q(
         f"SELECT ts, {', '.join(SAMPLE_FIELDS)} FROM samples WHERE sn = ? AND ts >= ? AND ts < ? ORDER BY ts",
-        inv.sn, start, end,
+        sn, start, end,
     )
-    return web.json_response(
-        {
-            "date": day.isoformat(),
-            "start": start,
-            "end": end,
-            "bucket_s": BUCKET_S,
-            "fields": ["ts", *SAMPLE_FIELDS],
-            "rows": [list(r) for r in rows],
-        }
+    return {
+        "date": day.isoformat(),
+        "start": start,
+        "end": end,
+        "bucket_s": BUCKET_S,
+        "fields": ["ts", *SAMPLE_FIELDS],
+        "rows": [list(r) for r in rows],
+    }
+
+
+def month_data(db: Database, sn: str, month: str) -> dict:
+    """Day totals of one month (?month=YYYY-MM, default this month)."""
+    if not MONTH_RE.match(month):
+        month = datetime.now(config.TZ).strftime("%Y-%m")
+    rows = db.q(
+        f"SELECT day, {', '.join(DAILY_FIELDS)} FROM daily WHERE sn = ? AND day LIKE ? ORDER BY day",
+        sn, f"{month}-%",
     )
+    return {"month": month, "fields": ["day", *DAILY_FIELDS], "rows": [list(r) for r in rows]}
+
+
+async def day_history(request: web.Request) -> web.Response:
+    inv = inverter_for(request, require_user(request))
+    return web.json_response(day_data(request.app[DB], inv.sn, request.query.get("date", "")))
 
 
 async def month_history(request: web.Request) -> web.Response:
     inv = inverter_for(request, require_user(request))
-    month = request.query.get("month", "")
-    if not MONTH_RE.match(month):
-        month = datetime.now(config.TZ).strftime("%Y-%m")
-    rows = request.app[DB].q(
-        f"SELECT day, {', '.join(DAILY_FIELDS)} FROM daily WHERE sn = ? AND day LIKE ? ORDER BY day",
-        inv.sn, f"{month}-%",
-    )
-    return web.json_response({"month": month, "fields": ["day", *DAILY_FIELDS], "rows": [list(r) for r in rows]})
+    return web.json_response(month_data(request.app[DB], inv.sn, request.query.get("month", "")))
+
+
+# -- API keys (managed in the web app) ----------------------------------------
+
+
+def key_id(request: web.Request) -> int:
+    return int(request.match_info["key_id"])
+
+
+async def list_keys(request: web.Request) -> web.Response:
+    user = require_user(request)
+    db = request.app[DB]
+    return web.json_response({"allowed": apikeys.allowed(db, user), "keys": apikeys.describe(db, user["id"])})
+
+
+async def create_key(request: web.Request) -> web.Response:
+    user = require_user(request)
+    db = request.app[DB]
+    if not apikeys.allowed(db, user):
+        raise ApiError(403, "api_disabled")
+    data = await read_json(request)
+    name = text(data, "name")
+    if not 1 <= len(name) <= apikeys.MAX_NAME_LEN:
+        raise ApiError(400, "api_key_name_invalid")
+    allow_json, allow_metrics = data.get("json") is True, data.get("metrics") is True
+    if not (allow_json or allow_metrics):
+        raise ApiError(400, "api_key_no_format")
+    selection = data.get("inverters")
+    if selection == "all":
+        sns = None
+    elif isinstance(selection, list) and selection and all(isinstance(sn, str) for sn in selection):
+        sns = sorted(set(selection))
+        linked = {r["sn"] for r in db.q("SELECT sn FROM user_inverters WHERE user_id = ?", user["id"])}
+        if not set(sns) <= linked:
+            raise ApiError(404, "inverter_not_found")
+    else:
+        raise ApiError(400, "api_key_no_inverter")
+    if apikeys.count(db, user["id"]) >= apikeys.MAX_KEYS_PER_USER:
+        raise ApiError(400, "api_key_limit")
+    token = apikeys.create(db, user["id"], name, sns, allow_json, allow_metrics)
+    return web.json_response({"ok": True, "token": token})
+
+
+async def lock_key(request: web.Request) -> web.Response:
+    """Locks or unlocks one of the user's own keys; the admin uses admin_lock_key."""
+    user = require_user(request)
+    disabled = (await read_json(request)).get("disabled") is True
+    if not apikeys.set_disabled(request.app[DB], key_id(request), disabled, user["id"]):
+        raise ApiError(404, "api_key_not_found")
+    return web.json_response({"ok": True})
+
+
+async def delete_key(request: web.Request) -> web.Response:
+    user = require_user(request)
+    if not apikeys.delete(request.app[DB], key_id(request), user["id"]):
+        raise ApiError(404, "api_key_not_found")
+    return web.json_response({"ok": True})
+
+
+# -- public API (API key, read-only) ------------------------------------------
+
+
+def require_key(request: web.Request, kind: str):
+    """The API key from `Authorization: Bearer rect_...`; kind is "json" or "metrics"."""
+    scheme, _, token = request.headers.get("Authorization", "").partition(" ")
+    token = token.strip()
+    db = request.app[DB]
+    key = apikeys.lookup(db, token) if scheme.lower() == "bearer" and token.startswith(apikeys.PREFIX) else None
+    if key is None:
+        raise ApiError(401, "api_key_invalid")
+    if key["disabled"]:
+        raise ApiError(401, "api_key_disabled")
+    if not apikeys.allowed(db, key):
+        raise ApiError(403, "api_disabled")
+    if not key[f"allow_{kind}"]:
+        raise ApiError(403, "api_scope")
+    limit = f"key:{key['id']}"
+    if api_limiter.blocked(limit):
+        raise ApiError(429, "too_many_requests")
+    api_limiter.fail(limit)
+    apikeys.touch(db, key)
+    return key
+
+
+def key_inverters(request: web.Request, key) -> list[Inverter]:
+    hub = request.app[HUB]
+    return [inv for inv in (hub.get(sn) for sn in apikeys.scope(request.app[DB], key)) if inv]
+
+
+def key_inverter(request: web.Request, key) -> Inverter:
+    sn = request.match_info["sn"]
+    inv = request.app[HUB].get(sn) if sn in apikeys.scope(request.app[DB], key) else None
+    if inv is None:
+        raise ApiError(404, "inverter_not_found")
+    return inv
+
+
+async def v1_inverters(request: web.Request) -> web.Response:
+    key = require_key(request, "json")
+    hub = request.app[HUB]
+    return web.json_response([hub.summary(inv) for inv in key_inverters(request, key)])
+
+
+async def v1_live(request: web.Request) -> web.Response:
+    inv = key_inverter(request, require_key(request, "json"))
+    return web.json_response(request.app[HUB].snapshot(inv))
+
+
+async def v1_day(request: web.Request) -> web.Response:
+    inv = key_inverter(request, require_key(request, "json"))
+    return web.json_response(day_data(request.app[DB], inv.sn, request.query.get("date", "")))
+
+
+async def v1_month(request: web.Request) -> web.Response:
+    inv = key_inverter(request, require_key(request, "json"))
+    return web.json_response(month_data(request.app[DB], inv.sn, request.query.get("month", "")))
+
+
+async def v1_metrics(request: web.Request) -> web.Response:
+    key = require_key(request, "metrics")
+    body = apikeys.prometheus(request.app[HUB], key_inverters(request, key))
+    return web.Response(body=body.encode(), headers={"Content-Type": "text/plain; version=0.0.4; charset=utf-8"})
 
 
 # -- admin ------------------------------------------------------------------
@@ -450,10 +585,20 @@ async def admin_users(request: web.Request) -> web.Response:
     links: dict[int, list[str]] = {}
     for row in db.q("SELECT user_id, sn FROM user_inverters ORDER BY sn"):
         links.setdefault(row["user_id"], []).append(row["sn"])
-    users = db.q("SELECT id, username, is_admin FROM users ORDER BY username COLLATE NOCASE")
+    keys: dict[int, list[dict]] = {}
+    for key in apikeys.describe(db):
+        keys.setdefault(key["user_id"], []).append(key)
+    users = db.q("SELECT id, username, is_admin, api_enabled FROM users ORDER BY username COLLATE NOCASE")
     return web.json_response(
         [
-            {"id": u["id"], "username": u["username"], "is_admin": bool(u["is_admin"]), "inverters": links.get(u["id"], [])}
+            {
+                "id": u["id"],
+                "username": u["username"],
+                "is_admin": bool(u["is_admin"]),
+                "inverters": links.get(u["id"], []),
+                "api_enabled": bool(u["api_enabled"]),
+                "api_keys": keys.get(u["id"], []),
+            }
             for u in users
         ]
     )
@@ -527,7 +672,7 @@ async def admin_get_legal(request: web.Request) -> web.Response:
     require_admin(request)
     db = request.app[DB]
     return web.json_response(
-        {f"{kind}_{field}": get_setting(db, f"legal.{kind}.{field}") for kind in LEGAL_KINDS for field in ("url", "html")}
+        {f"{kind}_{field}": db.setting(f"legal.{kind}.{field}") for kind in LEGAL_KINDS for field in ("url", "html")}
     )
 
 
@@ -545,11 +690,49 @@ async def admin_set_legal(request: web.Request) -> web.Response:
         values[f"legal.{kind}.url"] = url
         values[f"legal.{kind}.html"] = html
     for key, value in values.items():
-        if value:
-            db.run("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", key, value)
-        else:
-            db.run("DELETE FROM settings WHERE key = ?", key)
+        db.set_setting(key, value)
     return web.json_response({"ok": True, "legal": legal_links(db)})
+
+
+async def admin_get_api(request: web.Request) -> web.Response:
+    require_admin(request)
+    return web.json_response({"mode": apikeys.mode(request.app[DB])})
+
+
+async def admin_set_api(request: web.Request) -> web.Response:
+    require_admin(request)
+    mode = text(await read_json(request), "mode")
+    if mode not in apikeys.MODES:
+        raise ApiError(400, "invalid_request")
+    request.app[DB].set_setting("api.mode", mode)
+    return web.json_response({"ok": True, "mode": mode})
+
+
+async def admin_user_api(request: web.Request) -> web.Response:
+    """Grants or revokes API access of one user (mode "selected")."""
+    require_admin(request)
+    enabled = (await read_json(request)).get("enabled") is True
+    cursor = request.app[DB].run(
+        "UPDATE users SET api_enabled = ? WHERE id = ?", int(enabled), int(request.match_info["user_id"])
+    )
+    if cursor.rowcount == 0:
+        raise ApiError(404, "user_not_found")
+    return web.json_response({"ok": True})
+
+
+async def admin_lock_key(request: web.Request) -> web.Response:
+    require_admin(request)
+    disabled = (await read_json(request)).get("disabled") is True
+    if not apikeys.set_disabled(request.app[DB], key_id(request), disabled):
+        raise ApiError(404, "api_key_not_found")
+    return web.json_response({"ok": True})
+
+
+async def admin_delete_key(request: web.Request) -> web.Response:
+    require_admin(request)
+    if not apikeys.delete(request.app[DB], key_id(request)):
+        raise ApiError(404, "api_key_not_found")
+    return web.json_response({"ok": True})
 
 
 async def admin_unlink(request: web.Request) -> web.Response:
@@ -592,6 +775,17 @@ def make_app(db: Database, hub: Hub) -> web.Application:
     r.add_get("/api/inverters/{sn}/users", shared_users)
     r.add_post("/api/inverters/{sn}/share", share)
 
+    r.add_get("/api/keys", list_keys)
+    r.add_post("/api/keys", create_key)
+    r.add_post(r"/api/keys/{key_id:\d+}", lock_key)
+    r.add_delete(r"/api/keys/{key_id:\d+}", delete_key)
+
+    r.add_get("/api/v1/inverters", v1_inverters)
+    r.add_get("/api/v1/inverters/{sn}/live", v1_live)
+    r.add_get("/api/v1/inverters/{sn}/day", v1_day)
+    r.add_get("/api/v1/inverters/{sn}/month", v1_month)
+    r.add_get("/api/v1/metrics", v1_metrics)
+
     r.add_get("/api/admin/users", admin_users)
     r.add_post("/api/admin/users", admin_create_user)
     r.add_delete(r"/api/admin/users/{user_id:\d+}", admin_delete_user)
@@ -601,4 +795,9 @@ def make_app(db: Database, hub: Hub) -> web.Application:
     r.add_delete(r"/api/admin/links/{user_id:\d+}/{sn}", admin_unlink)
     r.add_get("/api/admin/legal", admin_get_legal)
     r.add_post("/api/admin/legal", admin_set_legal)
+    r.add_get("/api/admin/api", admin_get_api)
+    r.add_post("/api/admin/api", admin_set_api)
+    r.add_post(r"/api/admin/users/{user_id:\d+}/api", admin_user_api)
+    r.add_post(r"/api/admin/keys/{key_id:\d+}", admin_lock_key)
+    r.add_delete(r"/api/admin/keys/{key_id:\d+}", admin_delete_key)
     return app

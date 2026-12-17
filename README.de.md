@@ -102,6 +102,52 @@ Minuten später meldet das Server-Log `new inverter <Seriennummer>`.
 - Anlagen ohne Batterie weist der Admin unter „Verwaltung“ zu.
 - Eigene Registrierung: `ALLOW_REGISTRATION=true`.
 
+## API für eigene Dashboards
+
+Nutzer lesen die Daten ihrer Anlagen mit API-Schlüsseln, z. B. für Grafana, Home Assistant
+oder Skripte. Schlüssel können nur lesen.
+
+- Der Admin wählt unter „Verwaltung“ → „API-Zugriff“: aus (Standard), alle Nutzer, oder
+  nur Nutzer, die er einzeln freischaltet.
+- Nutzer erzeugen Schlüssel im Menü unter „API-Schlüssel“. Jeder Schlüssel gilt für alle
+  Anlagen des Nutzers (auch später geteilte) oder für eine Auswahl, und für JSON, Prometheus
+  oder beides. Der Schlüssel wird einmal angezeigt und nur als SHA-256 gespeichert.
+- Nutzer und Admin sperren, entsperren und löschen Schlüssel. Wer API-Zugriff ausschaltet
+  oder einem Nutzer entzieht, sperrt dessen Schlüssel sofort, ohne sie zu löschen.
+- Ein Schlüssel sieht nie mehr als sein Nutzer: Wird eine Anlage vom Nutzer gelöst, fällt
+  sie aus allen seinen Schlüsseln. Höchstens 20 Schlüssel pro Nutzer und 60 Anfragen pro
+  Schlüssel und Minute.
+
+```sh
+curl -H "Authorization: Bearer rect_..." https://rect.example.org/api/v1/inverters
+```
+
+| Endpunkt | Inhalt |
+|----------|--------|
+| `GET /api/v1/inverters` | Anlagen des Schlüssels |
+| `GET /api/v1/inverters/<sn>/live` | Livewerte, Geräte, Fehler, Tageswerte |
+| `GET /api/v1/inverters/<sn>/day?date=YYYY-MM-DD` | 5-Minuten-Mittel eines Tages |
+| `GET /api/v1/inverters/<sn>/month?month=YYYY-MM` | Tageswerte eines Monats |
+| `GET /api/v1/metrics` | Prometheus-Textformat |
+
+Prometheus:
+
+```yaml
+scrape_configs:
+  - job_name: rect
+    scheme: https
+    metrics_path: /api/v1/metrics
+    scrape_interval: 30s
+    authorization:
+      credentials: rect_...
+    static_configs:
+      - targets: ["rect.example.org"]
+```
+
+Metriken: `rect_power_watts{source=...}`, `rect_battery_soc_percent`, `rect_energy_today_wh{kind=...}`,
+`rect_online`, `rect_device_*` für Master/Slave-Anlagen und `rect_fault_active{code=...}`;
+jeweils mit dem Label `inverter`.
+
 ## Impressum und Datenschutz
 
 Wer eine Instanz für andere betreibt, braucht in Deutschland meist ein Impressum und eine
