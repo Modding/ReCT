@@ -88,12 +88,18 @@ def text(data: dict, key: str) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
+# Each scrypt run needs 128 MiB; never run more than two at once.
+_hash_slots = asyncio.Semaphore(2)
+
+
 async def hash_password(password: str) -> str:
-    return await asyncio.get_running_loop().run_in_executor(None, auth.hash_password, password)
+    async with _hash_slots:
+        return await asyncio.get_running_loop().run_in_executor(None, auth.hash_password, password)
 
 
 async def verify_password(password: str, stored: str) -> bool:
-    return await asyncio.get_running_loop().run_in_executor(None, auth.verify_password, password, stored)
+    async with _hash_slots:
+        return await asyncio.get_running_loop().run_in_executor(None, auth.verify_password, password, stored)
 
 
 def check_new_password(password) -> str:
@@ -189,6 +195,10 @@ async def login(request: web.Request) -> web.Response:
         login_limiter.fail(key)
         raise ApiError(401, "Benutzername oder Passwort falsch")
     login_limiter.reset(key)
+    if auth.needs_rehash(row["password_hash"]):
+        request.app[DB].run(
+            "UPDATE users SET password_hash = ? WHERE id = ?", await hash_password(password), row["id"]
+        )
     response = web.json_response({"ok": True})
     start_session(request, response, row["id"])
     return response
@@ -256,7 +266,8 @@ async def pair(request: web.Request) -> web.Response:
     sn = text(data, "inverter_sn").upper()
     battery_sn = text(data, "battery_sn").upper()
     inv = request.app[HUB].get(sn) if SN_RE.match(sn) else None
-    if inv is None or not inv.bms_sn or battery_sn != inv.bms_sn.upper():
+    # Any battery serial the inverter ever reported counts; the module order changes on restarts.
+    if inv is None or battery_sn not in inv.battery_serials:
         pair_limiter.fail(key)
         raise ApiError(
             400,
@@ -265,13 +276,42 @@ async def pair(request: web.Request) -> web.Response:
             "Anlagen ohne Batterie weist der Admin zu.",
         )
     pair_limiter.reset(key)
-    request.app[DB].run("INSERT OR IGNORE INTO user_inverters (user_id, sn) VALUES (?, ?)", user["id"], inv.sn)
+    db = request.app[DB]
+    linked = db.one("SELECT 1 FROM user_inverters WHERE user_id = ? AND sn = ?", user["id"], inv.sn)
+    # Self-pairing only claims an inverter without owner. Spoofed serials cannot take over an owned one.
+    if not linked and db.one("SELECT 1 FROM user_inverters WHERE sn = ?", inv.sn):
+        raise ApiError(
+            409,
+            "Diese Anlage gehört schon jemandem. Bitte den Besitzer, sie mit dir zu teilen, oder wende dich an den Admin.",
+        )
+    db.run("INSERT OR IGNORE INTO user_inverters (user_id, sn) VALUES (?, ?)", user["id"], inv.sn)
     return web.json_response({"ok": True, "sn": inv.sn})
 
 
 async def unpair(request: web.Request) -> web.Response:
     user = require_user(request)
     request.app[DB].run("DELETE FROM user_inverters WHERE user_id = ? AND sn = ?", user["id"], request.match_info["sn"])
+    return web.json_response({"ok": True})
+
+
+async def shared_users(request: web.Request) -> web.Response:
+    inv = inverter_for(request, require_user(request))
+    rows = request.app[DB].q(
+        "SELECT u.username FROM user_inverters ui JOIN users u ON u.id = ui.user_id WHERE ui.sn = ? ORDER BY u.username",
+        inv.sn,
+    )
+    return web.json_response([r["username"] for r in rows])
+
+
+async def share(request: web.Request) -> web.Response:
+    """An owner (or admin) adds another account to the inverter, e.g. family members."""
+    inv = inverter_for(request, require_user(request))
+    username = text(await read_json(request), "username")
+    db = request.app[DB]
+    target = db.one("SELECT id FROM users WHERE username = ?", username)
+    if target is None:
+        raise ApiError(404, "Benutzer nicht gefunden")
+    db.run("INSERT OR IGNORE INTO user_inverters (user_id, sn) VALUES (?, ?)", target["id"], inv.sn)
     return web.json_response({"ok": True})
 
 
@@ -470,6 +510,8 @@ def make_app(db: Database, hub: Hub) -> web.Application:
     r.add_get("/api/inverters/{sn}/details", details)
     r.add_get("/api/inverters/{sn}/day", day_history)
     r.add_get("/api/inverters/{sn}/month", month_history)
+    r.add_get("/api/inverters/{sn}/users", shared_users)
+    r.add_post("/api/inverters/{sn}/share", share)
 
     r.add_get("/api/admin/users", admin_users)
     r.add_post("/api/admin/users", admin_create_user)

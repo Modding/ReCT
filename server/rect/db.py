@@ -26,6 +26,14 @@ CREATE TABLE IF NOT EXISTS inverters (
     last_seen  INTEGER NOT NULL
 );
 
+-- Every battery serial number (BMS and modules) an inverter has reported.
+-- The module order changes on restarts, so pairing checks membership only.
+CREATE TABLE IF NOT EXISTS battery_serials (
+    sn     TEXT NOT NULL REFERENCES inverters(sn) ON DELETE CASCADE,
+    serial TEXT NOT NULL,
+    PRIMARY KEY (sn, serial)
+) WITHOUT ROWID;
+
 CREATE TABLE IF NOT EXISTS user_inverters (
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     sn      TEXT    NOT NULL REFERENCES inverters(sn) ON DELETE CASCADE,
@@ -78,6 +86,11 @@ class Database:
         columns = {row["name"] for row in self.q("PRAGMA table_info(samples)")}
         if "pv_slave" not in columns:  # added for master/slave systems
             self.run("ALTER TABLE samples ADD COLUMN pv_slave REAL")
+        # battery_serials was added later; seed it from the BMS serials known so far.
+        self.run(
+            "INSERT OR IGNORE INTO battery_serials (sn, serial) "
+            "SELECT sn, UPPER(bms_sn) FROM inverters WHERE bms_sn != ''"
+        )
 
     def q(self, sql: str, *args) -> list[sqlite3.Row]:
         return self.conn.execute(sql, args).fetchall()

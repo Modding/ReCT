@@ -39,6 +39,8 @@ NOTIFY_DELAY_S = 1.0  # values arrive in bursts; send one update per burst
 MAINTENANCE_S = 3600
 
 SN_RE = re.compile(r"^[A-Za-z0-9]{6,32}$")
+BATTERY_SERIAL_NAME_RE = re.compile(r"^battery\.(bms_sn|module_sn\[\d+\])$")
+MAX_BATTERY_SERIALS = 64  # per inverter; caps what a spoofed connection can add
 # Never kept: wifi.* carries the WLAN settings including wifi.password.
 EXCLUDED_PREFIXES = ("wifi.",)
 EXCLUDED_NAMES = frozenset({"net.package"})
@@ -110,12 +112,16 @@ def day_bounds(day: date) -> tuple[int, int]:
 
 
 class Inverter:
-    def __init__(self, hub: "Hub", sn: str, name: str = "", bms_sn: str = "", last_seen: float = 0.0):
+    def __init__(
+        self, hub: "Hub", sn: str, name: str = "", bms_sn: str = "", last_seen: float = 0.0,
+        battery_serials: set[str] | None = None,
+    ):
         self.hub = hub
         self.sn = sn
         self.name = name
         self.bms_sn = bms_sn
         self.last_seen = last_seen
+        self.battery_serials = battery_serials or set()
         self.values: dict[str, tuple[object, float]] = {}
         self.slaves: tuple[list[dict], float] = ([], 0.0)
         self.subscribers: set[asyncio.Queue] = set()
@@ -141,6 +147,8 @@ class Inverter:
         if value is None or is_excluded(name):
             return
         self.values[name] = (value, self.last_seen)
+        if isinstance(value, str) and value and BATTERY_SERIAL_NAME_RE.match(name):
+            self.hub.remember_battery_serial(self, value.upper())
         if name == "battery.bms_sn" and value and value != self.bms_sn:
             self.bms_sn = value
             self.hub.save_meta(self)
@@ -309,7 +317,8 @@ class Hub:
             row = self.db.one("SELECT sn, name, bms_sn, last_seen FROM inverters WHERE sn = ?", sn)
             if row is None:
                 return None
-            inv = Inverter(self, row["sn"], row["name"], row["bms_sn"], row["last_seen"])
+            serials = {r["serial"] for r in self.db.q("SELECT serial FROM battery_serials WHERE sn = ?", sn)}
+            inv = Inverter(self, row["sn"], row["name"], row["bms_sn"], row["last_seen"], serials)
             self.inverters[sn] = inv
         return inv
 
@@ -325,6 +334,14 @@ class Hub:
             log.info("inverter %s online from %s", sn, peer)
         inv.touch()
         return inv
+
+    def remember_battery_serial(self, inv: Inverter, serial: str) -> None:
+        if serial in inv.battery_serials or not SN_RE.match(serial):
+            return
+        if len(inv.battery_serials) >= MAX_BATTERY_SERIALS:
+            return
+        inv.battery_serials.add(serial)
+        self.db.run("INSERT OR IGNORE INTO battery_serials (sn, serial) VALUES (?, ?)", inv.sn, serial)
 
     def save_meta(self, inv: Inverter) -> None:
         self.db.run("UPDATE inverters SET name = ?, bms_sn = ? WHERE sn = ?", inv.name, inv.bms_sn, inv.sn)

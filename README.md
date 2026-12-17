@@ -41,7 +41,8 @@ docker compose up -d --build
 docker compose logs -f rect
 ```
 
-Beim ersten Start legt ReCT das Admin-Konto aus `.env` an.
+Beim ersten Start legt ReCT das Admin-Konto aus `.env` an. Danach `ADMIN_PASSWORD`
+in `.env` wieder leeren: Das Passwort steht dort im Klartext und wird nicht mehr gebraucht.
 
 ## Wechselrichter umstellen
 
@@ -51,11 +52,24 @@ laufen (DNS only), weil Cloudflare kein rohes TCP auf 8899 durchreicht.
 
 ## Anlage koppeln
 
-- Nutzer koppeln eine Anlage selbst mit Seriennummer von Wechselrichter **und** Batterie (BMS).
+- Nutzer koppeln eine Anlage selbst mit der Seriennummer des Wechselrichters **und** einer
+  beliebigen Batterie-Seriennummer (BMS oder Modul). Die Reihenfolge der Module ändert sich
+  bei jedem Neustart, deshalb zählt jede Batterie-Seriennummer, die die Anlage je gemeldet hat.
   Die Anlage muss dafür schon mit dem Server verbunden sein.
-- Anlagen ohne Batterie und weitere Nutzer (z. B. Familie) weist der Admin unter
-  „Verwaltung“ zu. Eine Anlage kann mehreren Nutzern gehören.
+- Selbst koppeln geht nur, solange die Anlage noch niemandem gehört. Danach geben
+  Besitzer sie unter „Anlage teilen“ für weitere Konten frei (z. B. Familie), oder der Admin
+  weist sie zu. So kann niemand mit gefälschten Seriennummern eine vergebene Anlage übernehmen.
+- Anlagen ohne Batterie weist der Admin unter „Verwaltung“ zu.
 - Eigene Registrierung: `ALLOW_REGISTRATION=true`.
+
+## Sicherheit
+
+- Passwörter: scrypt (N=2^17, r=8, p=1) mit eigenem Salt je Passwort. Ältere Hashes werden
+  beim nächsten Login neu berechnet.
+- Sessions: zufälliges 256-Bit-Token, in der Datenbank nur als SHA-256; Cookie `HttpOnly`,
+  `Secure`, `SameSite=Lax`.
+- Fehlversuche bei Login und Koppeln werden begrenzt, Port 8899 nimmt höchstens
+  10 Verbindungen pro IP an.
 
 ## HAProxy und Cloudflare
 
@@ -96,7 +110,9 @@ Aus Mitschnitten abgeleitet, bitte mit der Hersteller-App gegenprüfen:
 
 ## Mitschnitt (Protokollforschung)
 
-`capture/` schneidet die Portal-Verbindung roh mit:
+`capture/` schneidet die Portal-Verbindung roh mit. **Achtung:** Die Mitschnitte enthalten
+alles, was der Wechselrichter sendet, auch `wifi.password` (WLAN-Passwort) und alle
+Seriennummern. Nicht weitergeben, nach der Auswertung löschen.
 
 ```sh
 docker compose stop rect

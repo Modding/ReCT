@@ -189,6 +189,7 @@ function render() {
       ? `<nav class="menu">
           ${state.sn ? item("live", "Live") : ""}
           ${item("pair", "Anlage hinzufügen")}
+          ${state.sn ? item("share", "Anlage teilen") : ""}
           ${item("password", "Passwort ändern")}
           ${state.me.is_admin ? item("admin", "Verwaltung") : ""}
           <button class="menu-item" data-action="logout">Abmelden (${esc(state.me.username)})</button>
@@ -208,6 +209,7 @@ function renderView() {
     history: renderHistory,
     details: renderDetails,
     pair: renderPair,
+    share: renderShare,
     password: renderPassword,
     admin: renderAdmin,
   };
@@ -635,13 +637,32 @@ function renderPair() {
   content().innerHTML = `
     <section class="card">
       <h2>Anlage hinzufügen</h2>
-      <p class="muted">Die Anlage muss schon mit diesem Server verbunden sein. Beide Seriennummern stehen in der Hersteller-App oder auf dem Typenschild.</p>
+      <p class="muted">Die Anlage muss schon mit diesem Server verbunden sein. Die Seriennummern stehen in der Hersteller-App oder auf dem Typenschild.</p>
       <form data-form="pair">
         <label>Seriennummer Wechselrichter<input name="inverter_sn" required autocomplete="off" placeholder="z. B. 0000A000000000"></label>
-        <label>Seriennummer Batterie (BMS)<input name="battery_sn" required autocomplete="off"></label>
+        <label>Seriennummer einer Batterie (BMS oder ein beliebiges Modul)<input name="battery_sn" required autocomplete="off"></label>
         <button class="btn primary" type="submit">Hinzufügen</button>
       </form>
-      <p class="muted hint">Anlagen ohne Batterie weist der Admin zu.</p>
+      <p class="muted hint">Gehört die Anlage schon jemandem, kann der Besitzer sie unter „Anlage teilen“ für dich freigeben. Anlagen ohne Batterie weist der Admin zu.</p>
+    </section>`;
+}
+
+async function renderShare() {
+  if (!state.sn) return renderEmpty();
+  content().innerHTML = `<section class="card muted center">Lade …</section>`;
+  const users = await api(`/api/inverters/${encodeURIComponent(state.sn)}/users`);
+  if (state.view !== "share") return;
+  const current = state.me.inverters.find((i) => i.sn === state.sn);
+  content().innerHTML = `
+    <section class="card">
+      <h2>Anlage teilen</h2>
+      <p class="muted">${esc(current ? current.name || current.sn : state.sn)} sehen zurzeit:</p>
+      <div class="chips">${users.map((u) => `<span class="chip chip-plain">${esc(u)}</span>`).join("")}</div>
+      <form data-form="share" class="share-form">
+        <label>Benutzername der Person, die die Anlage sehen soll<input name="username" required autocomplete="off"></label>
+        <button class="btn primary" type="submit">Teilen</button>
+      </form>
+      <p class="muted hint">Die Person braucht schon ein Konto. Alle, mit denen die Anlage geteilt ist, haben dieselben Rechte. Entfernen kann nur der Admin.</p>
     </section>`;
 }
 
@@ -733,6 +754,12 @@ const forms = {
     state.view = "live";
     await loadMe();
     toast("Anlage hinzugefügt");
+  },
+  async share(data, form) {
+    await api(`/api/inverters/${encodeURIComponent(state.sn)}/share`, { method: "POST", body: { username: data.username } });
+    form.reset();
+    toast(`Geteilt mit ${data.username}`);
+    await renderShare();
   },
   async password(data) {
     await api("/api/me/password", { method: "POST", body: { current: data.current, new: data.new } });

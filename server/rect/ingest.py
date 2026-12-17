@@ -22,10 +22,15 @@ log = logging.getLogger("rect.ingest")
 FIRST_FRAME_TIMEOUT_S = 60  # scanners send no valid frame; drop them
 IDLE_TIMEOUT_S = 900
 MAX_PENDING = 500
+MAX_CONNECTIONS_PER_IP = 10
+MAX_CONNECTIONS = 1000
 POLL_INTERVAL_S = 20
 POLL_NAMES = ("net.n_slaves", SLAVE_DATA, "net.slave_p_total", "net.soc_av")
 # Built once from READ frames only.
 POLL_REQUEST = b"".join(make_frame(Command.READ, REGISTRY.get_by_name(n).object_id) for n in POLL_NAMES)
+
+
+_open: dict[str, int] = {}  # open connections per peer IP
 
 
 class Connection:
@@ -49,6 +54,18 @@ class Connection:
             pass
 
     async def run(self) -> None:
+        if _open.get(self.peer, 0) >= MAX_CONNECTIONS_PER_IP or sum(_open.values()) >= MAX_CONNECTIONS:
+            self.writer.close()
+            return
+        _open[self.peer] = _open.get(self.peer, 0) + 1
+        try:
+            await self._serve()
+        finally:
+            _open[self.peer] -= 1
+            if not _open[self.peer]:
+                del _open[self.peer]
+
+    async def _serve(self) -> None:
         frame = ReceiveFrame()
         poller = None
         try:

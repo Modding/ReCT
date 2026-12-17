@@ -327,4 +327,6 @@ label.check { display: flex; align-items: center; gap: 8px; color: var(--text); 
   padding: 2px 4px 2px 10px;
   font-size: 13px;
 }
+.chip-plain { padding: 2px 10px; }
+.share-form { margin-top: 14px; }
 .chip-x { border: 0; background: none; cursor: pointer; font-size: 16px; line-height: 1; padding: 0 4px; color: var(--muted); }
