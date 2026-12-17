@@ -1,6 +1,8 @@
 "use strict";
 
 const VERSION = document.querySelector('meta[name="rect-version"]')?.content || "dev";
+// Source code of this instance (AGPL-3.0: users of a network service get a link to the source).
+const SOURCE_URL = "https://github.com/Modding/ReCT";
 const OFFLINE_S = 600;
 const LIVE_VIEWS = ["live", "history", "details"];
 
@@ -91,7 +93,7 @@ function footerTools() {
     .filter((kind) => legal[kind])
     .map((kind) => `<a href="${esc(legal[kind])}" target="_blank" rel="noopener">${t(`legal.${kind}`)}</a>`)
     .join("");
-  return `<span class="footer-tools">${links}${languageSelect()}<span class="version">ReCT ${esc(VERSION)}</span></span>`;
+  return `<span class="footer-tools">${links}${languageSelect()}<a class="version" href="${SOURCE_URL}" target="_blank" rel="noopener">ReCT ${esc(VERSION)}</a></span>`;
 }
 
 function faultText(fault) {
