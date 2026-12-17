@@ -1,0 +1,292 @@
+# ReCT operator guide
+
+**English** · [Deutsch](../de/betriebshandbuch.md) · [User guide](user-guide.md)
+
+This guide is for people who run a ReCT server: for their own system, for family and friends,
+or as a public instance. How to use the web app is in the [user guide](user-guide.md).
+
+> ReCT is an independent community open-source project and is not affiliated with
+> RCT Power GmbH. Use at your own risk. To the extent permitted by law, the authors accept no
+> liability and give no warranty, in particular not for damage to inverters, batteries or the
+> electrical installation. Redirecting the inverter writes values to the device and is solely
+> your responsibility.
+
+## Contents
+
+1. [How it works](#how-it-works)
+2. [Requirements](#requirements)
+3. [Install](#install)
+4. [Reverse proxy and Cloudflare](#reverse-proxy-and-cloudflare)
+5. [Redirect the inverter](#redirect-the-inverter)
+6. [Administration](#administration)
+7. [Update](#update)
+8. [Backup and restore](#backup-and-restore)
+9. [Troubleshooting](#troubleshooting)
+10. [Screenshots for this guide](#screenshots-for-this-guide)
+
+## How it works
+
+The inverter keeps an outgoing TCP connection to its "portal server". Originally that was the
+manufacturer's portal. After the redirect it is your ReCT server.
+
+```
+Inverter (master) ──TCP 8899──▶ ReCT ◀──HTTPS── reverse proxy ◀── browser / app / API
+```
+
+- The inverter pushes its values on its own, about every 20 seconds, and reconnects every
+  5 minutes. ReCT never writes to the inverter. In master/slave systems ReCT reads the slave
+  values from the master with read requests over the same connection.
+- One container, one process: port 8899 for the inverters, port 8021 for web app and API.
+- Storage: live values only in memory; 5-minute means (365 days by default) and day totals
+  (without limit) in SQLite. Roughly 10 MB per system and year. Raw data and the WLAN
+  settings of the inverter (including the WLAN password) are never stored.
+
+## Requirements
+
+- A Linux server with Docker and Docker Compose, reachable from the internet.
+- **TCP port 8899 open** to the internet. The inverters connect to it.
+- **Two host names** (or one for each purpose):
+  - one for the inverters, e.g. `portal.example.org`, **DNS only** (no Cloudflare proxy);
+    at most 31 characters, because the inverter stores at most 31;
+  - one for the web app, e.g. `rect.example.org`, behind a TLS reverse proxy; Cloudflare
+    proxy allowed.
+- A reverse proxy with TLS (HAProxy, nginx, Caddy, Traefik …).
+
+## Install
+
+```sh
+git clone https://github.com/Modding/ReCT.git
+cd ReCT
+cp .env.example .env
+nano .env                       # set ADMIN_PASSWORD (at least 8 characters)
+docker compose up -d --build
+docker compose logs -f rect     # shows "ingest on :8899, web on :8021"
+```
+
+Settings in `.env`:
+
+| Variable | Default | Meaning |
+|----------|---------|---------|
+| `ADMIN_USERNAME` | `admin` | First admin account, created on the first start |
+| `ADMIN_PASSWORD` | – | Its password. **Empty it after the first start**: it is stored in plain text. |
+| `ALLOW_REGISTRATION` | `false` | Let people create their own account on the sign-in page |
+| `COOKIE_SECURE` | `true` | Session cookie over HTTPS only. `false` only for local tests over HTTP. |
+| `TZ` | `Europe/Berlin` | Time zone for days in the history |
+| `RETENTION_DAYS` | `365` | Days to keep the 5-minute values. Day totals are kept forever. |
+| `WEB_PUBLISH` | `127.0.0.1:8021` | Where port 8021 is published. Keep `127.0.0.1` if the proxy runs on the same host. |
+
+Firewall: open TCP 8899 to everybody. Do not open 8021; only the reverse proxy reaches it.
+Port scanners from the internet will connect to 8899 too. ReCT drops anything that is not a
+valid inverter frame and accepts at most 10 connections per IP.
+
+## Reverse proxy and Cloudflare
+
+The web app needs HTTPS: the session cookie is only sent over HTTPS. The live view is a
+long-lived Server-Sent Events stream with a keep-alive every 20 seconds, so the proxy must
+not buffer it and must allow at least 60 seconds of idle time.
+
+**HAProxy**
+
+```haproxy
+frontend https_in
+    mode http
+    bind :443 ssl crt /etc/haproxy/certs/
+    use_backend rect_web if { hdr(host) -i rect.example.org }
+
+backend rect_web
+    mode http
+    timeout server 60s
+    server rect 127.0.0.1:8021
+```
+
+**Caddy**
+
+```caddy
+rect.example.org {
+    reverse_proxy 127.0.0.1:8021 {
+        flush_interval -1
+    }
+}
+```
+
+**nginx**
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:8021;
+    proxy_set_header Host $host;
+    proxy_buffering off;
+    proxy_read_timeout 60s;
+}
+```
+
+**Cloudflare** (web host name only):
+
+- Proxy status "Proxied", SSL mode "Full (strict)" with an origin certificate on your proxy.
+- Turn off **Rocket Loader** and **Email Address Obfuscation**. They inject scripts that the
+  Content Security Policy of ReCT blocks.
+- The host name for the inverters must stay **DNS only**: Cloudflare does not pass raw TCP on
+  port 8899.
+
+## Redirect the inverter
+
+The inverter must use your server as its portal server. The manufacturer's app does not
+reliably take over a changed address, so ReCT has a small tool for it.
+
+> **Warning.** The tool writes three values into the inverter. Read the values first, keep
+> the backup file, and do it only on your own system. Use at your own risk.
+
+You need a computer in the same network as the inverter, with Python 3.9 or newer.
+
+1. **Find the IP address of the inverter**, e.g. in the device list of your router. In
+   master/slave systems use only the **master**; the slaves stay as they are.
+2. **Install the tool** in a copy of the repository:
+
+   ```sh
+   pip install -r tools/requirements.txt
+   ```
+
+3. **Read the current values** (changes nothing):
+
+   ```sh
+   python tools/redirect.py 192.168.1.50 --show
+   ```
+
+4. **Redirect** to the host name for the inverters:
+
+   ```sh
+   python tools/redirect.py 192.168.1.50 --server portal.example.org
+   ```
+
+   The tool shows old and new values and asks for confirmation: type `YES` (`JA` when it
+   runs in German; choose with `--lang en` or `--lang de`). It saves the old values to `rect-backup-<serial>-<time>.json`, writes only
+   `wifi.server_ip`, `wifi.server_port` and `wifi.connect_to_server`, and reads them back.
+   Keep the backup file.
+5. **Make it permanent.** Open the network settings of the inverter in the manufacturer's app
+   and save them once without changes; the app reports writing and flashing. Without this
+   step the old address returns after the next restart of the inverter.
+6. **Check.** Within a few minutes the server log shows `new inverter <serial>`:
+
+   ```sh
+   docker compose logs -f rect
+   ```
+
+7. **Add the system** in the web app: either the owner adds it with the serial numbers (see
+   the [user guide](user-guide.md#add-a-system)) or the admin assigns it.
+
+**Undo:**
+
+```sh
+python tools/redirect.py 192.168.1.50 --restore rect-backup-<serial>-<time>.json
+```
+
+Then save the network settings in the manufacturer's app again, as in step 5.
+
+## Administration
+
+<img src="../images/en/admin.png" width="700" alt="Administration">
+
+Admins find "Administration" in the menu.
+
+**Users.** Create users with a password, reset passwords, delete users. A deleted user loses
+all their API keys.
+
+**Assign systems.** Choose a system next to the user and click "Assign". The × on a chip
+removes the access. Systems without a battery can only be assigned here, because adding a
+system yourself needs a battery serial number.
+
+**Systems.** All inverters that ever connected, with online status, time of the last data and
+the users who see them.
+
+**API access.**
+
+| Mode | Effect |
+|------|--------|
+| Off (default) | Nobody can create keys; existing keys are blocked. |
+| All users | Every user can create keys. |
+| Only users I enable | A button "Enable API" / "Revoke API" appears next to each user. |
+
+Under each user, "API keys" lists their keys. Lock, unlock or delete them there. Turning
+access off or revoking it blocks the keys at once without deleting them.
+
+**Legal notice and privacy policy.** For an instance used by others, German law usually
+requires both. Enter a link to an external page, or the text as HTML; ReCT then serves it at
+`/legal/imprint` and `/legal/privacy`. A link wins over HTML; both empty hides the entry. The
+links appear at the bottom of every page, also before sign-in. Scripts in the HTML do not run.
+
+**Self-registration.** With `ALLOW_REGISTRATION=true`, people create their own account. They
+only see systems they add with the serial numbers. A system that already has an owner cannot
+be taken over this way.
+
+## Update
+
+```sh
+cd ReCT && git pull --ff-only && docker compose up -d --build && docker image prune -f
+```
+
+Database changes happen automatically on start. `docker image prune -f` removes old images.
+Browsers and installed apps load the new version on their own; the version code at the
+bottom of each page shows what is running.
+
+## Backup and restore
+
+All data is in the SQLite file `/data/rect.db` in the Docker volume `rect-data`.
+
+**Backup** (while running, consistent):
+
+```sh
+docker compose exec rect python -c "import sqlite3; sqlite3.connect('/data/rect.db').backup(sqlite3.connect('/data/backup.db'))"
+docker compose cp rect:/data/backup.db ./rect-backup-$(date +%F).db
+docker compose exec rect rm /data/backup.db
+```
+
+**Restore:**
+
+```sh
+docker compose stop rect
+docker compose run --rm --no-deps -v "$PWD/rect-backup-2026-01-01.db:/restore.db:ro" rect \
+  sh -c 'rm -f /data/rect.db-wal /data/rect.db-shm && cp /restore.db /data/rect.db'
+docker compose start rect
+```
+
+The old journal files (`-wal`, `-shm`) must go with the old database; otherwise SQLite would
+apply them to the restored file.
+
+The backup contains password hashes, the hashes of API keys and the history of all systems.
+Store it like other personal data.
+
+## Troubleshooting
+
+**The inverter does not connect.**
+
+- `docker compose logs -f rect` shows no `new inverter` line.
+- Read the settings with `python tools/redirect.py <ip> --show`: is your host name there,
+  port 8899, connection on?
+- Did you save the network settings in the manufacturer's app afterwards?
+- Does the host name resolve to your server, and is it DNS only?
+- Is TCP 8899 open? From outside: `nc -vz portal.example.org 8899`.
+
+**The live view stays at "Waiting for data …" or freezes.** The proxy buffers the event stream
+or closes it too early. Turn buffering off and set the timeout to at least 60 seconds; see
+[reverse proxy](#reverse-proxy-and-cloudflare).
+
+**The page is blank behind Cloudflare.** Rocket Loader or Email Address Obfuscation is on.
+
+**Sign-in fails although the password is right.** Over plain HTTP the browser does not send
+the secure cookie. Use HTTPS, or for a local test set `COOKIE_SECURE=false`.
+
+**Values look wrong.** Compare with the "Details" tab: it shows the raw values of the
+inverter. Signs: grid + import / − export, battery + discharging / − charging.
+
+## Screenshots for this guide
+
+The pictures are generated from a demo instance with invented data, never from a real system:
+
+```sh
+pip install -r server/requirements.txt -r docs/requirements.txt
+python -m playwright install chromium
+python docs/screenshots.py            # or: python docs/screenshots.py --chrome
+```
+
+The script starts ReCT with a temporary database, simulates an inverter, signs in with
+Playwright and saves the pictures to `docs/images/en` and `docs/images/de`.

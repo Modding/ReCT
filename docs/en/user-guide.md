@@ -1,0 +1,250 @@
+# ReCT user guide
+
+**English** · [Deutsch](../de/benutzerhandbuch.md) · [Operator guide](operator-guide.md)
+
+ReCT shows the live values and the history of your RCT Power system in the browser and as an
+app on your phone. This guide is for people who use a ReCT instance. Setting up a server and
+redirecting the inverter are covered in the [operator guide](operator-guide.md).
+
+> ReCT is an independent community open-source project and is not affiliated with
+> RCT Power GmbH. Use at your own risk, without any liability or warranty.
+
+All screenshots show a demo system with invented values.
+
+## Contents
+
+1. [Sign in](#sign-in)
+2. [Install as an app](#install-as-an-app)
+3. [Live view](#live-view)
+4. [History](#history)
+5. [Details](#details)
+6. [Menu](#menu)
+7. [Add a system](#add-a-system)
+8. [Share a system](#share-a-system)
+9. [API keys](#api-keys)
+10. [Questions and problems](#questions-and-problems)
+
+## Sign in
+
+<img src="../images/en/login.png" width="300" alt="Sign-in page">
+
+Sign in with the user name and password you got from the operator of the instance. If the
+operator allows it, you can create an account yourself with "Create a new account".
+
+At the bottom of every page:
+
+- **Language:** English or German. Without a choice, ReCT uses the language of your browser.
+  The choice is stored in the browser, so set it again on another device.
+- **Version:** "ReCT" and a code. It changes with every update and links to the source code.
+- **Legal notice and privacy policy**, if the operator has entered them.
+
+## Install as an app
+
+ReCT is a web app: you install it from the browser, without an app store.
+
+- **Android (Chrome):** open ReCT, tap the menu ⋮, then "Install app" or "Add to Home screen".
+- **iPhone and iPad (Safari):** open ReCT, tap Share, then "Add to Home Screen".
+- **Computer (Chrome or Edge):** click the install icon at the right of the address bar.
+
+After an update the app loads the new version the next time you open it.
+
+## Live view
+
+<img src="../images/en/live.png" width="300" alt="Live view">
+
+The live view updates on its own, about every 20 seconds.
+
+**Energy flow.** Four circles: generation (solar panel), house, grid and battery. The figure
+under each circle is the power in kW. Moving dots show where energy flows, e.g. from the solar
+panels into the battery. The battery circle also shows the state of charge (SOC) in percent.
+
+**Status rows.** One line each for generation, consumption, grid and battery:
+
+| Row | Badges |
+|-----|--------|
+| Generation | PRODUCING / NONE |
+| Consumption | INDEPENDENT (no grid needed) / PARTLY GRID / FROM GRID |
+| Grid | INDEPENDENT (balanced) / IMPORT / EXPORT |
+| Battery | CHARGING / DISCHARGING / STANDBY |
+| External (S0) | ACTIVE / NONE; only with an external generator on the S0 input |
+
+"Updated … ago" shows the age of the last values.
+
+**Devices.** Only for systems with master and slave inverters: PV power, battery power and
+SOC per device. ↑ means the battery is charging, ↓ discharging.
+
+**Today.** Energy of the current day in kWh: generation, consumption, grid import, grid
+export, battery charged and discharged, and self-sufficiency (share of consumption that did
+not come from the grid).
+
+**Banners.**
+
+- *Offline:* the inverter has not sent data for more than 10 minutes. Check that it is on
+  and has internet access.
+- *Faults:* the inverter reports a fault, e.g. "Fault 67: residual current (RCD) > 300 mA".
+  The texts come from the community documentation, not from the manufacturer, and can differ
+  between firmware versions. If a fault stays, ask an electrician.
+
+On a computer, the same view is wider:
+
+<img src="../images/en/live-desktop.png" width="600" alt="Live view on a computer">
+
+## History
+
+<img src="../images/en/history.png" width="300" alt="History">
+
+**Day.** Choose the day with the arrows or the date field. The chart shows 5-minute means in
+kW: generation, consumption, grid and battery; with an external generator also "External".
+The dotted line is the SOC with its own scale on the right.
+
+- Grid: above zero import, below zero export.
+- Battery: above zero discharging, below zero charging.
+- Gaps mean that the system was offline.
+
+**Month.** Bars per day for generation and consumption, below them the totals of the month.
+
+The operator decides how long the 5-minute values are kept (365 days by default). Day totals
+are kept without limit.
+
+## Details
+
+<img src="../images/en/details.png" width="300" alt="Details">
+
+All raw values the inverter sends, with unit and age, e.g. battery voltage, temperatures or
+the voltage per phase. Type in the filter field to search. This page is meant for
+troubleshooting; you do not need it for daily use.
+
+## Menu
+
+<img src="../images/en/menu.png" width="300" alt="Menu">
+
+The menu ☰ at the top right leads to live view, adding and sharing systems, changing your
+password, API keys (if available) and the administration (admins only). With more than one
+system, switch between them with the name at the top left.
+
+## Add a system
+
+<img src="../images/en/pair.png" width="300" alt="Add a system">
+
+To add your system to your account you need two numbers:
+
+1. the **serial number of the inverter** (on the type plate or in the device information of
+   the manufacturer's app; with master and slave: the master),
+2. **any battery serial number**: of the battery management (BMS) or of one battery module.
+
+Conditions:
+
+- The system must already send its data to this ReCT server. The operator redirects it; see
+  the [operator guide](operator-guide.md#redirect-the-inverter).
+- You can only add a system that nobody has added yet. If it belongs to someone already, ask
+  that person to share it with you, or ask the admin.
+- After five wrong attempts you have to wait 15 minutes.
+
+## Share a system
+
+<img src="../images/en/share.png" width="300" alt="Share a system">
+
+Everyone who sees a system can give other accounts access, e.g. family members. The other
+person needs their own ReCT account. Enter their user name and choose "Share". The list shows
+who sees the system already. Only the admin can remove access again.
+
+## API keys
+
+<img src="../images/en/keys.png" width="300" alt="API keys">
+
+With an API key, your own programs read the data of your systems: Home Assistant, Grafana or
+a script. Keys can only read; they never change anything. The menu item only appears if the
+operator allows API access for your account.
+
+**Create a key:**
+
+1. Enter a name, e.g. "Grafana".
+2. Choose "All my systems" (includes systems shared with you later) or single systems.
+3. Choose the use: JSON API, Prometheus or both.
+4. Choose "Create key" and copy the key at once. It is shown only this one time.
+
+<img src="../images/en/keys-created.png" width="300" alt="New API key">
+
+**Lock or delete.** "Lock" blocks a key until you unlock it. "Delete" removes it for good.
+Do one of the two at once if a key got into the wrong hands. The admin can lock and delete
+your keys as well.
+
+**Use it.** Send the key in the header `Authorization: Bearer <key>`. Replace
+`rect.example.org` with the address of your ReCT instance and `<sn>` with the serial number
+of the system.
+
+```sh
+curl -H "Authorization: Bearer rect_..." https://rect.example.org/api/v1/inverters
+curl -H "Authorization: Bearer rect_..." https://rect.example.org/api/v1/inverters/<sn>/live
+```
+
+| Endpoint | Content |
+|----------|---------|
+| `GET /api/v1/inverters` | systems of the key |
+| `GET /api/v1/inverters/<sn>/live` | live values, devices, faults, today's totals |
+| `GET /api/v1/inverters/<sn>/day?date=YYYY-MM-DD` | 5-minute means of one day |
+| `GET /api/v1/inverters/<sn>/month?month=YYYY-MM` | day totals of one month |
+| `GET /api/v1/metrics` | Prometheus text format |
+
+Power values are in W, energy in Wh. Grid: + import, − export. Battery: + discharging,
+− charging. At most 60 requests per minute and key; new values arrive about every 20 seconds.
+
+**Home Assistant** (`configuration.yaml`, a key with JSON):
+
+```yaml
+rest:
+  - resource: https://rect.example.org/api/v1/inverters/<sn>/live
+    headers:
+      Authorization: !secret rect_api_key   # in secrets.yaml: rect_api_key: "Bearer rect_..."
+    scan_interval: 30
+    sensor:
+      - name: "PV power"
+        value_template: "{{ value_json.power.pv }}"
+        unit_of_measurement: "W"
+        device_class: power
+      - name: "Battery SOC"
+        value_template: "{{ value_json.power.soc }}"
+        unit_of_measurement: "%"
+        device_class: battery
+      - name: "Grid power"
+        value_template: "{{ value_json.power.grid }}"
+        unit_of_measurement: "W"
+        device_class: power
+```
+
+**Prometheus and Grafana** (a key with Prometheus):
+
+```yaml
+scrape_configs:
+  - job_name: rect
+    scheme: https
+    metrics_path: /api/v1/metrics
+    scrape_interval: 30s
+    authorization:
+      credentials: rect_...
+    static_configs:
+      - targets: ["rect.example.org"]
+```
+
+Metrics: `rect_power_watts{source="pv|pv1|pv2|pv_slave|ext|house|grid|battery"}`,
+`rect_battery_soc_percent`, `rect_energy_today_wh{kind=...}`, `rect_online`,
+`rect_last_seen_timestamp_seconds`, `rect_device_pv_watts`, `rect_device_battery_watts`,
+`rect_device_soc_percent`, `rect_faults_active` and `rect_fault_active{code=...}`. Each has
+the label `inverter`. Add the Prometheus server as a data source in Grafana.
+
+## Questions and problems
+
+**The system shows "offline".** The inverter has sent nothing for over 10 minutes. Check
+power and internet of the inverter. If it stays offline, tell the operator.
+
+**The values differ from the manufacturer's app.** Small differences are normal: ReCT shows
+5-minute means in the history and rounds. In systems with master and slave, ReCT adds up
+both devices.
+
+**The app still shows an old version.** Close the app completely and open it again. The
+version at the bottom of the page shows what is running.
+
+**I forgot my password.** The admin sets a new one. Change it afterwards under "Change
+password".
+
+**I see "Too many failed attempts".** Wait 5 minutes (sign-in) or 15 minutes (adding a system).

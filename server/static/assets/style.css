@@ -183,7 +183,7 @@ textarea { display: block; width: 100%; margin-top: 4px; padding: 8px 10px; bord
 .link { border: 0; background: none; color: var(--accent-strong); cursor: pointer; padding: 8px 0; }
 
 form label { display: block; margin-bottom: 12px; font-size: 14px; color: var(--muted); }
-form input:not([type="checkbox"]), .filter, select[data-link-select], input[type="date"] {
+form input:not([type="checkbox"]), form select, .filter, select[data-link-select], input[type="date"] {
   display: block;
   width: 100%;
   margin-top: 4px;

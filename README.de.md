@@ -6,6 +6,8 @@ Freier Ersatz für das abgeschaltete Hersteller-Portal von RCT-Power-Wechselrich
 Der Wechselrichter verbindet sich mit deinem eigenen Server, die Weboberfläche zeigt
 Livewerte und Verlauf. Installierbar als Web-App auf dem Handy, auf Deutsch und Englisch.
 
+**Dokumentation:** [Benutzerhandbuch](docs/de/benutzerhandbuch.md) · [Betriebshandbuch](docs/de/betriebshandbuch.md)
+
 **Der Name:** In ReCT steckt *rekt*, Slang für „kaputt, erledigt“ – wie das alte Portal. Und *Re-*
 für „wieder“: ReCT bringt deine Anlagendaten zurück.
 

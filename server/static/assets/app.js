@@ -559,7 +559,7 @@ setInterval(updateAge, 1000);
 
 const CW = 360;
 const CH = 210;
-const PAD = { l: 34, r: 30, t: 10, b: 22 };
+const PAD = { l: 34, r: 30, t: 22, b: 22 };  // t leaves room for the unit above the axis
 
 function niceTicks(min, max, count = 4) {
   if (max - min < 1e-9) max = min + 1;
@@ -624,7 +624,7 @@ function dayChart(data) {
     const xs = x(data.start + h * 3600);
     svg += `<text x="${xs}" y="${CH - 6}" class="tick" text-anchor="middle">${h}:00</text>`;
   }
-  svg += `<text x="4" y="${PAD.t + 2}" class="tick">${t("common.kw")}</text>`;
+  svg += `<text x="4" y="10" class="tick">${t("common.kw")}</text>`;
   if (hasBattery) {
     for (const pct of [0, 50, 100]) svg += `<text x="${CW - PAD.r + 4}" y="${ySoc(pct) + 3}" class="tick">${pct}%</text>`;
     svg += `<path d="${line(rows.map((r) => get(r, "soc")), ySoc)}" class="series s-soc"/>`;
@@ -661,7 +661,7 @@ function monthChart(data) {
     svg += `<line x1="${PAD.l}" x2="${CW - 6}" y1="${y(t)}" y2="${y(t)}" class="grid-line"/>`;
     svg += `<text x="${PAD.l - 4}" y="${y(t) + 3}" class="tick" text-anchor="end">${F0.format(t)}</text>`;
   }
-  svg += `<text x="4" y="${PAD.t + 2}" class="tick">${t("common.kwh")}</text>`;
+  svg += `<text x="4" y="10" class="tick">${t("common.kwh")}</text>`;
   values.forEach(([pv, house], i) => {
     const x0 = PAD.l + i * slot;
     const w = Math.max(1, slot / 2 - 1);
@@ -846,7 +846,7 @@ async function renderKeys() {
     ${res.allowed
       ? `<section class="card">
           <h2>${t("keys.new")}</h2>
-          <p class="muted hint">${t("keys.intro")}</p>
+          <p class="muted">${t("keys.intro")}</p>
           <form data-form="api-key">
             <label>${t("keys.name")}<input name="name" required maxlength="64" autocomplete="off" placeholder="${esc(t("keys.name_placeholder"))}"></label>
             <fieldset>

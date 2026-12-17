@@ -1,0 +1,300 @@
+# ReCT-Betriebshandbuch
+
+[English](../en/operator-guide.md) · **Deutsch** · [Benutzerhandbuch](benutzerhandbuch.md)
+
+Dieses Handbuch ist für alle, die einen ReCT-Server betreiben: für die eigene Anlage, für
+Familie und Freunde oder als öffentliche Instanz. Die Bedienung der Web-App steht im
+[Benutzerhandbuch](benutzerhandbuch.md).
+
+> ReCT ist ein unabhängiges Community-Open-Source-Projekt und steht in keiner Verbindung zur
+> RCT Power GmbH. Nutzung auf eigene Gefahr. Die Autoren übernehmen – soweit gesetzlich
+> zulässig – keinerlei Haftung und Gewährleistung, insbesondere nicht für Schäden an
+> Wechselrichter, Batterie oder Hausinstallation. Das Umstellen des Wechselrichters schreibt
+> Werte in das Gerät und geschieht allein in deiner Verantwortung.
+
+## Inhalt
+
+1. [Funktionsweise](#funktionsweise)
+2. [Voraussetzungen](#voraussetzungen)
+3. [Installation](#installation)
+4. [Reverse Proxy und Cloudflare](#reverse-proxy-und-cloudflare)
+5. [Wechselrichter umstellen](#wechselrichter-umstellen)
+6. [Verwaltung](#verwaltung)
+7. [Update](#update)
+8. [Backup und Wiederherstellung](#backup-und-wiederherstellung)
+9. [Fehlersuche](#fehlersuche)
+10. [Screenshots für dieses Handbuch](#screenshots-für-dieses-handbuch)
+
+## Funktionsweise
+
+Der Wechselrichter hält eine ausgehende TCP-Verbindung zu seinem „Portal-Server“. Ursprünglich
+war das das Hersteller-Portal, nach dem Umstellen ist es dein ReCT-Server.
+
+```
+Wechselrichter (Master) ──TCP 8899──▶ ReCT ◀──HTTPS── Reverse Proxy ◀── Browser / App / API
+```
+
+- Der Wechselrichter sendet seine Werte von selbst, etwa alle 20 Sekunden, und baut die
+  Verbindung alle 5 Minuten neu auf. ReCT schreibt nie auf den Wechselrichter. Bei
+  Master/Slave-Anlagen liest ReCT die Slave-Werte per Leseanfrage über dieselbe Verbindung
+  beim Master.
+- Ein Container, ein Prozess: Port 8899 für die Wechselrichter, Port 8021 für Web-App und API.
+- Speicher: Livewerte nur im Arbeitsspeicher; 5-Minuten-Mittel (Standard 365 Tage) und
+  Tageswerte (unbegrenzt) in SQLite. Rund 10 MB pro Anlage und Jahr. Rohdaten und die
+  WLAN-Einstellungen des Wechselrichters (samt WLAN-Passwort) speichert ReCT nie.
+
+## Voraussetzungen
+
+- Ein Linux-Server mit Docker und Docker Compose, aus dem Internet erreichbar.
+- **TCP-Port 8899 offen** ins Internet. Dorthin verbinden sich die Wechselrichter.
+- **Zwei Hostnamen** (oder je einer pro Zweck):
+  - einer für die Wechselrichter, z. B. `portal.example.org`, **DNS only** (ohne
+    Cloudflare-Proxy); höchstens 31 Zeichen, mehr speichert der Wechselrichter nicht;
+  - einer für die Web-App, z. B. `rect.example.org`, hinter einem Reverse Proxy mit TLS;
+    Cloudflare-Proxy erlaubt.
+- Ein Reverse Proxy mit TLS (HAProxy, nginx, Caddy, Traefik …).
+
+## Installation
+
+```sh
+git clone https://github.com/Modding/ReCT.git
+cd ReCT
+cp .env.example .env
+nano .env                       # ADMIN_PASSWORD setzen (mindestens 8 Zeichen)
+docker compose up -d --build
+docker compose logs -f rect     # zeigt "ingest on :8899, web on :8021"
+```
+
+Einstellungen in `.env`:
+
+| Variable | Standard | Bedeutung |
+|----------|----------|-----------|
+| `ADMIN_USERNAME` | `admin` | Erstes Admin-Konto, beim ersten Start angelegt |
+| `ADMIN_PASSWORD` | – | Dessen Passwort. **Nach dem ersten Start leeren**: Es steht im Klartext in der Datei. |
+| `ALLOW_REGISTRATION` | `false` | Eigene Konten auf der Anmeldeseite erlauben |
+| `COOKIE_SECURE` | `true` | Session-Cookie nur über HTTPS. `false` nur für lokale Tests über HTTP. |
+| `TZ` | `Europe/Berlin` | Zeitzone für die Tage im Verlauf |
+| `RETENTION_DAYS` | `365` | Tage, die 5-Minuten-Werte bleiben. Tageswerte bleiben immer. |
+| `WEB_PUBLISH` | `127.0.0.1:8021` | Wo Port 8021 veröffentlicht wird. `127.0.0.1` lassen, wenn der Proxy auf demselben Host läuft. |
+
+Firewall: TCP 8899 für alle öffnen. 8021 nicht öffnen, nur der Reverse Proxy greift darauf zu.
+Auch Portscanner aus dem Internet verbinden sich mit 8899. ReCT verwirft alles, was kein
+gültiger Wechselrichter-Frame ist, und nimmt höchstens 10 Verbindungen pro IP an.
+
+## Reverse Proxy und Cloudflare
+
+Die Web-App braucht HTTPS: Das Session-Cookie wird nur über HTTPS gesendet. Die Live-Ansicht
+ist ein dauerhafter Server-Sent-Events-Stream mit einem Lebenszeichen alle 20 Sekunden. Der
+Proxy darf ihn deshalb nicht puffern und muss mindestens 60 Sekunden Leerlauf erlauben.
+
+**HAProxy**
+
+```haproxy
+frontend https_in
+    mode http
+    bind :443 ssl crt /etc/haproxy/certs/
+    use_backend rect_web if { hdr(host) -i rect.example.org }
+
+backend rect_web
+    mode http
+    timeout server 60s
+    server rect 127.0.0.1:8021
+```
+
+**Caddy**
+
+```caddy
+rect.example.org {
+    reverse_proxy 127.0.0.1:8021 {
+        flush_interval -1
+    }
+}
+```
+
+**nginx**
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:8021;
+    proxy_set_header Host $host;
+    proxy_buffering off;
+    proxy_read_timeout 60s;
+}
+```
+
+**Cloudflare** (nur für den Hostnamen der Web-App):
+
+- Proxy-Status „Proxied“, SSL-Modus „Full (strict)“ mit Origin-Zertifikat am Proxy.
+- **Rocket Loader** und **Email Address Obfuscation** ausschalten. Sie fügen Skripte ein, die
+  die Content-Security-Policy von ReCT blockiert.
+- Der Hostname für die Wechselrichter muss **DNS only** bleiben: Cloudflare reicht kein rohes
+  TCP auf Port 8899 durch.
+
+## Wechselrichter umstellen
+
+Der Wechselrichter muss deinen Server als Portal-Server nutzen. Die Hersteller-App übernimmt
+eine geänderte Adresse nicht zuverlässig, deshalb bringt ReCT ein kleines Tool dafür mit.
+
+> **Achtung.** Das Tool schreibt drei Werte in den Wechselrichter. Lies die Werte vorher aus,
+> bewahre die Backup-Datei auf und mach es nur an deiner eigenen Anlage. Nutzung auf eigene
+> Gefahr.
+
+Du brauchst einen Rechner im selben Netz wie der Wechselrichter, mit Python 3.9 oder neuer.
+
+1. **IP-Adresse des Wechselrichters finden**, z. B. in der Geräteliste deines Routers. Bei
+   Master/Slave-Anlagen nur den **Master** umstellen; die Slaves bleiben, wie sie sind.
+2. **Tool installieren**, in einer Kopie des Repositorys:
+
+   ```sh
+   pip install -r tools/requirements.txt
+   ```
+
+3. **Aktuelle Werte lesen** (ändert nichts):
+
+   ```sh
+   python tools/redirect.py 192.168.1.50 --show
+   ```
+
+4. **Umstellen** auf den Hostnamen für die Wechselrichter:
+
+   ```sh
+   python tools/redirect.py 192.168.1.50 --server portal.example.org
+   ```
+
+   Das Tool zeigt alte und neue Werte und fragt nach: `JA` eingeben (`YES`, wenn es auf
+   Englisch läuft; wählbar mit `--lang de` oder `--lang en`). Es sichert die alten Werte in
+   `rect-backup-<Seriennummer>-<Zeit>.json`, schreibt nur `wifi.server_ip`,
+   `wifi.server_port` und `wifi.connect_to_server` und liest sie zurück. Die Backup-Datei
+   aufbewahren.
+5. **Dauerhaft machen.** In der Hersteller-App die Netzwerkeinstellungen des Wechselrichters
+   öffnen und einmal unverändert speichern; die App meldet Schreiben und Flashen. Ohne diesen
+   Schritt kehrt nach dem nächsten Neustart des Wechselrichters die alte Adresse zurück.
+6. **Prüfen.** Nach wenigen Minuten meldet das Server-Log `new inverter <Seriennummer>`:
+
+   ```sh
+   docker compose logs -f rect
+   ```
+
+7. **Anlage hinzufügen** in der Web-App: Entweder fügt der Besitzer sie mit den
+   Seriennummern hinzu (siehe [Benutzerhandbuch](benutzerhandbuch.md#anlage-hinzufügen)),
+   oder der Admin weist sie zu.
+
+**Rückgängig machen:**
+
+```sh
+python tools/redirect.py 192.168.1.50 --restore rect-backup-<Seriennummer>-<Zeit>.json
+```
+
+Danach die Netzwerkeinstellungen in der Hersteller-App wieder speichern, wie in Schritt 5.
+
+## Verwaltung
+
+<img src="../images/de/admin.png" width="700" alt="Verwaltung">
+
+Admins finden „Verwaltung“ im Menü.
+
+**Benutzer.** Benutzer mit Passwort anlegen, Passwörter zurücksetzen, Benutzer löschen. Ein
+gelöschter Benutzer verliert alle seine API-Schlüssel.
+
+**Anlagen zuweisen.** Neben dem Benutzer eine Anlage wählen und „Zuweisen“ klicken. Das × am
+Eintrag entfernt den Zugriff. Anlagen ohne Batterie lassen sich nur hier zuweisen, weil das
+Selbst-Hinzufügen eine Batterie-Seriennummer braucht.
+
+**Anlagen.** Alle Wechselrichter, die sich je verbunden haben, mit Online-Status, Zeit der
+letzten Daten und den Benutzern, die sie sehen.
+
+**API-Zugriff.**
+
+| Modus | Wirkung |
+|-------|---------|
+| Aus (Standard) | Niemand kann Schlüssel erzeugen; vorhandene Schlüssel sind gesperrt. |
+| Alle Nutzer | Jeder Nutzer kann Schlüssel erzeugen. |
+| Nur freigeschaltete Nutzer | Neben jedem Benutzer erscheint „API freigeben“ bzw. „API entziehen“. |
+
+Unter jedem Benutzer listet „API-Schlüssel“ seine Schlüssel. Dort sperrst, entsperrst oder
+löschst du sie. Zugriff ausschalten oder entziehen sperrt die Schlüssel sofort, ohne sie zu
+löschen.
+
+**Impressum und Datenschutz.** Für eine Instanz, die andere nutzen, sind in Deutschland meist
+beide nötig. Trag einen Link zu einer externen Seite ein oder den Text als HTML; ReCT liefert
+ihn dann unter `/legal/imprint` und `/legal/privacy` aus. Ein Link hat Vorrang vor HTML;
+beides leer blendet den Eintrag aus. Die Links stehen unten auf jeder Seite, auch vor der
+Anmeldung. Skripte im HTML werden nicht ausgeführt.
+
+**Selbstregistrierung.** Mit `ALLOW_REGISTRATION=true` legen Leute ihr Konto selbst an. Sie
+sehen nur Anlagen, die sie mit den Seriennummern hinzufügen. Eine Anlage, die schon einen
+Besitzer hat, lässt sich so nicht übernehmen.
+
+## Update
+
+```sh
+cd ReCT && git pull --ff-only && docker compose up -d --build && docker image prune -f
+```
+
+Änderungen an der Datenbank passieren beim Start automatisch. `docker image prune -f` löscht
+alte Images. Browser und installierte Apps laden die neue Version selbst; der Versionscode
+unten auf jeder Seite zeigt, was läuft.
+
+## Backup und Wiederherstellung
+
+Alle Daten stehen in der SQLite-Datei `/data/rect.db` im Docker-Volume `rect-data`.
+
+**Backup** (im laufenden Betrieb, konsistent):
+
+```sh
+docker compose exec rect python -c "import sqlite3; sqlite3.connect('/data/rect.db').backup(sqlite3.connect('/data/backup.db'))"
+docker compose cp rect:/data/backup.db ./rect-backup-$(date +%F).db
+docker compose exec rect rm /data/backup.db
+```
+
+**Wiederherstellen:**
+
+```sh
+docker compose stop rect
+docker compose run --rm --no-deps -v "$PWD/rect-backup-2026-01-01.db:/restore.db:ro" rect \
+  sh -c 'rm -f /data/rect.db-wal /data/rect.db-shm && cp /restore.db /data/rect.db'
+docker compose start rect
+```
+
+Die alten Journal-Dateien (`-wal`, `-shm`) müssen mit der alten Datenbank weg, sonst wendet
+SQLite sie auf die wiederhergestellte Datei an.
+
+Das Backup enthält Passwort-Hashes, die Hashes der API-Schlüssel und den Verlauf aller
+Anlagen. Bewahre es auf wie andere personenbezogene Daten.
+
+## Fehlersuche
+
+**Der Wechselrichter verbindet sich nicht.**
+
+- `docker compose logs -f rect` zeigt keine Zeile `new inverter`.
+- Einstellungen lesen mit `python tools/redirect.py <IP> --show`: Steht dein Hostname drin,
+  Port 8899, Verbindung an?
+- Hast du danach die Netzwerkeinstellungen in der Hersteller-App gespeichert?
+- Zeigt der Hostname auf deinen Server, und ist er DNS only?
+- Ist TCP 8899 offen? Von außen: `nc -vz portal.example.org 8899`.
+
+**Die Live-Ansicht bleibt bei „Warte auf Daten …“ oder friert ein.** Der Proxy puffert den
+Event-Stream oder schließt ihn zu früh. Pufferung aus, Timeout auf mindestens 60 Sekunden;
+siehe [Reverse Proxy](#reverse-proxy-und-cloudflare).
+
+**Die Seite bleibt hinter Cloudflare leer.** Rocket Loader oder Email Address Obfuscation ist an.
+
+**Anmelden klappt trotz richtigem Passwort nicht.** Über reines HTTP sendet der Browser das
+sichere Cookie nicht. HTTPS nutzen, oder für einen lokalen Test `COOKIE_SECURE=false`.
+
+**Werte sehen falsch aus.** Mit dem Tab „Details“ vergleichen: Er zeigt die Rohwerte des
+Wechselrichters. Vorzeichen: Netz + Bezug / − Einspeisung, Batterie + Entladung / − Ladung.
+
+## Screenshots für dieses Handbuch
+
+Die Bilder entstehen aus einer Demo-Instanz mit erfundenen Daten, nie aus einer echten Anlage:
+
+```sh
+pip install -r server/requirements.txt -r docs/requirements.txt
+python -m playwright install chromium
+python docs/screenshots.py            # oder: python docs/screenshots.py --chrome
+```
+
+Das Skript startet ReCT mit einer temporären Datenbank, simuliert einen Wechselrichter,
+meldet sich per Playwright an und speichert die Bilder in `docs/images/de` und
+`docs/images/en`.
