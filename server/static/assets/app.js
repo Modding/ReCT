@@ -567,8 +567,11 @@ function niceTicks(min, max, count = 4) {
   const mag = 10 ** Math.floor(Math.log10(raw));
   const n = raw / mag;
   const step = (n <= 1 ? 1 : n <= 2 ? 2 : n <= 5 ? 5 : 10) * mag;
+  // The axis must reach past the extremes: round the lower end down and the upper end up.
+  const first = Math.floor(min / step + 1e-9);
+  const last = Math.ceil(max / step - 1e-9);
   const ticks = [];
-  for (let v = Math.floor(min / step) * step; v <= max + step * 1e-6; v += step) ticks.push(Number(v.toFixed(6)));
+  for (let i = first; i <= last; i++) ticks.push(Number((i * step).toFixed(6)));
   return ticks;
 }
 
