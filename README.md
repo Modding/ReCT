@@ -6,6 +6,9 @@ Free replacement for the discontinued manufacturer portal of RCT Power inverters
 the inverter connects to your own server, and the web interface shows live values and
 history. Installable as a web app on your phone, in English and German.
 
+**The name:** ReCT contains *rekt*, slang for "wrecked" – like the old portal. And *re-* as in
+"again": ReCT brings your system's data back.
+
 > **Community open-source project, no liability.**
 > ReCT is an independent, non-commercial community project and is not affiliated with
 > RCT Power GmbH. All trademarks belong to their owners.
