@@ -11,9 +11,11 @@ Sign conventions, derived from captured data (check against the vendor app):
   g_sync.p_ac_load_sum_lp   house load without the external S0 source, so
                             house consumption = load + io_board.s0_external_power
 
-Master/slave systems: only the master connects. It reports each slave in
-net.slave_data (not pushed, read on request, see ingest.py). The S0 value of
-the master is then the AC power of the slaves, not a separate generator.
+Master/slave systems: only the master connects. It reports the devices of the
+system in net.slave_data (not pushed, read on request, see ingest.py): one
+record per answer, alternating between the slaves and the master itself, so
+records are collected per serial number. The S0 value of the master is then the
+AC power of the slaves, not a separate generator.
 """
 
 import asyncio
@@ -41,6 +43,7 @@ MAINTENANCE_S = 3600
 SN_RE = re.compile(r"^[A-Za-z0-9]{6,32}$")
 BATTERY_SERIAL_NAME_RE = re.compile(r"^battery\.(bms_sn|module_sn\[\d+\])$")
 MAX_BATTERY_SERIALS = 64  # per inverter; caps what a spoofed connection can add
+MAX_SLAVES = 16  # per inverter, same reason
 # Never kept: wifi.* carries the WLAN settings including wifi.password.
 EXCLUDED_PREFIXES = ("wifi.",)
 EXCLUDED_NAMES = frozenset({"net.package"})
@@ -56,28 +59,29 @@ def _cstr(raw: bytes) -> str:
     return raw.split(b"\x00", 1)[0].decode("ascii", "replace").strip()
 
 
-def parse_slave_data(raw: bytes, count: int | None) -> list[dict]:
-    """Decode net.slave_data of a master: one 108-byte little-endian record per slave.
+def parse_slave_data(raw: bytes) -> list[dict]:
+    """Decode net.slave_data of a master: 108-byte little-endian device records.
 
-    Layout (reverse-engineered, checked against the slave's own values):
-      0..3 net.id, 4..27 name, 28..31 PV power W, 32..35 battery power W
+    Layout (reverse-engineered, checked against each device's own values):
+      0..3 net.id, 4..27 name, 28..31 AC power W, 32..35 battery power W
       (> 0 discharging), 36..39 SOC 0..1, 64..79 serial number.
+    The record has no PV figure. PV is estimated as AC power minus battery
+    power; this misses the inverter's own losses (a few percent) and is 0 at night.
     """
-    records = len(raw) // SLAVE_RECORD_LEN if count is None else min(count, len(raw) // SLAVE_RECORD_LEN)
-    slaves = []
-    for i in range(records):
+    devices = []
+    for i in range(len(raw) // SLAVE_RECORD_LEN):
         rec = raw[i * SLAVE_RECORD_LEN : (i + 1) * SLAVE_RECORD_LEN]
         if not int.from_bytes(rec[0:4], "little"):
             continue
-        pv, battery, soc = struct.unpack_from("<fff", rec, 28)
-        slaves.append({
+        ac, battery, soc = (clean(v) for v in struct.unpack_from("<fff", rec, 28))
+        devices.append({
             "sn": _cstr(rec[64:80]),
             "name": _cstr(rec[4:28]),
-            "pv": positive(clean(pv)),
-            "battery": clean(battery),
-            "soc": None if clean(soc) is None else clean(soc) * 100,
+            "pv": None if ac is None else max(ac - (battery or 0.0), 0.0),
+            "battery": battery,
+            "soc": None if soc is None else soc * 100,
         })
-    return slaves
+    return devices
 
 
 def is_excluded(name: str) -> bool:
@@ -123,7 +127,7 @@ class Inverter:
         self.last_seen = last_seen
         self.battery_serials = battery_serials or set()
         self.values: dict[str, tuple[object, float]] = {}
-        self.slaves: tuple[list[dict], float] = ([], 0.0)
+        self.slaves: dict[str, tuple[dict, float]] = {}  # serial number -> (record, received)
         self.subscribers: set[asyncio.Queue] = set()
         self._notify_handle: asyncio.TimerHandle | None = None
         self.bucket: int | None = None
@@ -139,8 +143,13 @@ class Inverter:
         self.touch()
         if name == SLAVE_DATA:
             if isinstance(value, (bytes, bytearray)):
-                count = self.num("net.n_slaves", fresh=False)
-                self.slaves = (parse_slave_data(bytes(value), None if count is None else int(count)), self.last_seen)
+                self.slaves = {sn: entry for sn, entry in self.slaves.items() if self.last_seen - entry[1] <= FRESH_S}
+                for record in parse_slave_data(bytes(value)):
+                    if len(self.slaves) >= MAX_SLAVES and record["sn"] not in self.slaves:
+                        break
+                    # The master lists itself too; its own values come from its own frames.
+                    if record["sn"] and record["sn"] != self.sn and SN_RE.match(record["sn"]):
+                        self.slaves[record["sn"]] = (record, self.last_seen)
                 self._schedule_notify()
             return
         value = clean(value)
@@ -174,19 +183,19 @@ class Inverter:
         return bool(self.last_seen) and (now or time.time()) - self.last_seen < OFFLINE_S
 
     def fresh_slaves(self) -> list[dict]:
-        slaves, ts = self.slaves
-        return slaves if time.time() - ts <= FRESH_S else []
+        now = time.time()
+        return [record for sn, (record, ts) in sorted(self.slaves.items()) if now - ts <= FRESH_S]
 
     @property
     def has_slaves(self) -> bool:
-        return (self.num("net.n_slaves", fresh=False) or 0) > 0 or bool(self.slaves[0])
+        return (self.num("net.n_slaves", fresh=False) or 0) > 0 or bool(self.slaves)
 
     @property
     def has_battery(self) -> bool:
         return (
             bool(self.bms_sn)
             or (self.num("power_mng.n_batteries", fresh=False) or 0) > 0
-            or any(s["soc"] is not None for s in self.slaves[0])
+            or any(record["soc"] is not None for record, _ in self.slaves.values())
         )
 
     @property

@@ -46,18 +46,21 @@ VALUES = {
 }
 
 
-def slave_record(net_id: int, name: str, pv: float, battery: float, soc: float, firmware: str, serial: str) -> bytes:
+def slave_record(net_id: int, name: str, ac: float, battery: float, soc: float, firmware: str, serial: str) -> bytes:
     """One 108-byte entry of net.slave_data (little-endian), as the master reports it."""
     rec = bytearray(108)
     struct.pack_into("<I", rec, 0, net_id)
     rec[4:4 + len(name)] = name.encode()
-    struct.pack_into("<fff", rec, 28, pv, battery, soc)
+    struct.pack_into("<fff", rec, 28, ac, battery, soc)
     rec[48:48 + len(firmware)] = firmware.encode()
     rec[64:64 + len(serial)] = serial.encode()
     return bytes(rec)
 
 
 SLAVE_RAW = slave_record(0x12345678, "TEST SLAVE", 924.25, 60.5, 0.1875, "2.3.5689", "0000A000000002")
+# The master lists itself in net.slave_data too, alternating with the slaves.
+MASTER_RAW = slave_record(0x87654321, "TEST MASTER", 1500.0, -840.0, 0.19, "2.3.5689", "0000A000000001")
+SLAVE_PV = 924.25 - 60.5  # AC power minus battery discharge
 
 
 def frames() -> bytes:
@@ -110,11 +113,19 @@ async def main():
     check(m["pv2"] == 0.0, f"denormal pv2 -> 0 ({m['pv2']})")
     check(abs(m["house"] - 700) < 1e-6, f"house = load + ext ({m['house']})")
     check(inv.has_battery and not inv.has_ext, "battery detected, ext hidden with slaves")
-    check(abs(m["pv_slave"] - 924.25) < 0.01 and abs(m["pv"] - (710 + 924.25)) < 0.01, f"pv incl. slave {m['pv']}")
+    check(abs(m["pv_slave"] - SLAVE_PV) < 0.01 and abs(m["pv"] - (710 + SLAVE_PV)) < 0.01, f"pv incl. slave {m['pv']}")
     check(abs(m["battery"] - (-840 + 60.54)) < 0.1, f"battery incl. slave {m['battery']}")
     check(abs(m["soc"] - 19) < 1e-6, f"soc from net.soc_av {m['soc']}")
     d = inv.devices()
     check([x["sn"] for x in d] == ["0000A000000001", "0000A000000002"] and d[1]["name"] == "TEST SLAVE", f"devices {d}")
+    inv.update("net.slave_data", MASTER_RAW)
+    d = inv.devices()
+    check([x["sn"] for x in d] == ["0000A000000001", "0000A000000002"] and d[1]["name"] == "TEST SLAVE", f"own record of the master ignored {d}")
+    check(abs(inv.metrics()["pv_slave"] - SLAVE_PV) < 0.01, "slave kept after own record of the master")
+    night = slave_record(0x12345678, "TEST SLAVE", 300.0, 310.0, 0.1875, "2.3.5689", "0000A000000002")
+    inv.update("net.slave_data", night)
+    check(inv.metrics()["pv_slave"] == 0.0, "slave pv 0 when AC comes from the battery")
+    inv.update("net.slave_data", SLAVE_RAW)
     check(inv.faults() == [{"field": 2, "bit": 0, "code": 64}, {"field": 2, "bit": 3, "code": 67}], f"faults {inv.faults()}")
 
     # history: two ticks in one bucket, then flush
@@ -124,9 +135,9 @@ async def main():
     inv.accumulate(now + 10)
     hub.flush(inv)
     row = db.one("SELECT * FROM samples WHERE sn = ?", inv.sn)
-    check(row is not None and abs(row["bat_in"] - (840 - 60.5)) < 1e-3 and abs(row["pv_slave"] - 924.25) < 0.01 and abs(row["grid_out"] - 68) < 1e-6, "sample row written")
+    check(row is not None and abs(row["bat_in"] - (840 - 60.5)) < 1e-3 and abs(row["pv_slave"] - SLAVE_PV) < 0.01 and abs(row["grid_out"] - 68) < 1e-6, "sample row written")
     daily = db.one("SELECT * FROM daily WHERE sn = ?", inv.sn)
-    check(daily is not None and abs(daily["pv_wh"] - (710 + 924.25) / 12) < 0.01, f"daily pv_wh {daily['pv_wh'] if daily else None}")
+    check(daily is not None and abs(daily["pv_wh"] - (710 + SLAVE_PV) / 12) < 0.01, f"daily pv_wh {daily['pv_wh'] if daily else None}")
     check(daily is not None and abs(daily["house_wh"] - 700 / 12) < 1e-6, f"daily house_wh {daily['house_wh'] if daily else None}")
     inv.touch()
 
@@ -408,20 +419,20 @@ async def main():
         text = body.decode("utf-8")
         check(r.status == 200 and r.headers["Content-Type"].startswith("text/csv") and text.startswith("\ufeffdate;inverter;pv_wh;"),
               f"CSV header ({text[:40]!r})")
-        check("2025-12-16;0000A000000001;136,2;" in text, "CSV day row with decimal comma")
+        check("2025-12-16;0000A000000001;131,1;" in text, "CSV day row with decimal comma")
         check(r.headers["Content-Disposition"] == 'attachment; filename="rect-2025-12-01_2025-12-31-day.csv"', r.headers["Content-Disposition"])
         r, body = await get("resolution=5min&format=csv&sep=comma")
         text = body.decode("utf-8-sig")
         check(text.splitlines()[0].startswith("time,inverter,pv1_w,") and ",0000A000000001,710.0," in text, "CSV 5-minute row")
         r, body = await get("resolution=month&format=csv")
-        check("\n2025-12,0000A000000001,136.2," in body.decode("utf-8-sig"), "CSV month row")
+        check("\n2025-12,0000A000000001,131.1," in body.decode("utf-8-sig"), "CSV month row")
         r, body = await get("resolution=5min&format=json")
         data = json.loads(body)
         check(data["columns"][0] == "time" and len(data["inverters"][0]["rows"]) == 1 and data["inverters"][0]["rows"][0][1] == 710.0,
               "JSON 5-minute export")
         r, body = await get("resolution=day&format=influx")
         line = body.decode().strip()
-        check(line.startswith("rect,inverter=0000A000000001,resolution=day pv_wh=136.2,") and line.rsplit(" ", 1)[1].isdigit(),
+        check(line.startswith("rect,inverter=0000A000000001,resolution=day pv_wh=131.1,") and line.rsplit(" ", 1)[1].isdigit(),
               f"InfluxDB line ({line[:70]})")
 
         def well_formed(zf):
@@ -441,7 +452,7 @@ async def main():
             first = zf.infolist()[0]
             content = zf.read("content.xml").decode()
             check(first.filename == "mimetype" and first.compress_type == zipfile.ZIP_STORED
-                  and 'office:date-value="2025-12-16"' in content and 'office:value="136.2"' in content, "ODS export")
+                  and 'office:date-value="2025-12-16"' in content and 'office:value="131.1"' in content, "ODS export")
         r, body = await get("resolution=all&format=xlsx")
         with zipfile.ZipFile(io.BytesIO(body)) as zf:
             names = sorted(zf.namelist())

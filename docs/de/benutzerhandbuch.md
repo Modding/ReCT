@@ -74,7 +74,9 @@ in Prozent.
 „Stand: vor …“ zeigt das Alter der letzten Werte.
 
 **Geräte.** Nur bei Anlagen mit Master und Slave: PV-Leistung, Batterieleistung und SOC je
-Gerät. ↑ heißt, die Batterie lädt, ↓ sie entlädt.
+Gerät. ↑ heißt, die Batterie lädt, ↓ sie entlädt. Die PV-Leistung eines Slaves meldet der
+Master nicht; ReCT schätzt sie als AC-Leistung des Slaves minus seiner Batterieleistung. Der
+Wert liegt dadurch einige Prozent zu niedrig.
 
 **Heute.** Energie des laufenden Tages in kWh: Erzeugung, Verbrauch, Netzbezug, Einspeisung,
 Batterie geladen und entladen, dazu die Autarkie (Anteil des Verbrauchs, der nicht aus dem
@@ -265,7 +267,7 @@ nur, wenn der Betreiber den Export für dein Konto freigibt.
 „Komplettexport herunterladen“ speichert alle deine Anlagen, den ganzen Zeitraum und alle
 Auflösungen in einer ZIP-Datei, im oben gewählten Format.
 
-Spalten: `pv1_w`, `pv2_w` (PV-Strings des Masters), `pv_slave_w`, `ext_w` (externe
+Spalten: `pv1_w`, `pv2_w` (PV-Strings des Masters), `pv_slave_w` (geschätzt, siehe Geräte), `ext_w` (externe
 Erzeugung), `house_w`, `grid_import_w` (Bezug), `grid_export_w` (Einspeisung),
 `battery_charge_w`, `battery_discharge_w`, `soc_percent`; für Tage und Monate dasselbe mit
 `_wh`. Zeiten sind Ortszeit, in CSV und JSON mit UTC-Versatz, z. B.
