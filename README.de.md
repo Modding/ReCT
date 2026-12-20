@@ -30,7 +30,9 @@ Ein Container, ein Prozess, zwei Ports:
 | 8021 | Weboberfläche und API (hinter HAProxy/Cloudflare) |
 
 Der Wechselrichter sendet seine Werte von selbst (alle ~20 s Livewerte, alle 5 min
-baut er die Verbindung neu auf). Der Server schreibt nie etwas auf den Wechselrichter.
+baut er die Verbindung neu auf). Der Server ändert nie eine Einstellung des Wechselrichters.
+Seine einzigen WRITE-Befehle fragen die Logs des Wechselrichters nach Historie ab (ein
+Zeitstempel an ein Log); siehe Betriebshandbuch, „Historie-Import“.
 
 Master/Slave-Anlagen: Nur der Master verbindet sich mit ReCT, wie beim alten Portal.
 Die Werte der Slaves (PV, Batterie, SOC) liefert der Master nicht von selbst; ReCT fragt

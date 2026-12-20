@@ -34,8 +34,9 @@ Inverter (master) ──TCP 8899──▶ ReCT ◀──HTTPS── reverse prox
 ```
 
 - The inverter pushes its values on its own, about every 20 seconds, and reconnects every
-  5 minutes. ReCT never writes to the inverter. In master/slave systems ReCT reads the slave
-  values from the master with read requests over the same connection.
+  5 minutes. ReCT never changes a setting of the inverter. In master/slave systems ReCT reads
+  the slave values from the master with read requests over the same connection. To fill gaps
+  in the history, ReCT asks the inverter's own logs (see History import under Administration).
 - One container, one process: port 8899 for the inverters, port 8021 for web app and API.
 - Storage: live values only in memory; 5-minute means (365 days by default) and day totals
   (without limit) in SQLite. Roughly 10 MB per system and year. Raw data and the WLAN
@@ -197,6 +198,23 @@ system yourself needs a battery serial number.
 
 **Systems.** All inverters that ever connected, with online status, time of the last data and
 the users who see them.
+
+**History import.** The inverter keeps logs of its own: 5-minute values for roughly the last
+one to three months and day totals much further back. ReCT reads them over the portal
+connection and fills only gaps: before ReCT existed, or while the system was offline. It never
+replaces data it recorded itself. This runs on its own about one minute after a connection,
+and then at most once an hour. Below each system you see what was added; "Import history"
+also reads the day totals again and starts at the next connection (within 5 minutes).
+
+- A log is read by a WRITE frame that carries only a timestamp, sent to one of the
+  `logger.*_log_ts` ids. That selects what to read and changes no setting. ReCT sends WRITE
+  frames to no other id; the code refuses any other id.
+- The logs know only the inverter that answers. In master/slave systems imported days lack the
+  PV and battery of the slaves; house consumption is still complete.
+- Day logs have no battery figures, and their days are UTC days, so an imported day may be
+  shifted by one or two hours against the local day. Days within the 5-minute log are
+  computed exactly from the 5-minute values.
+- The first import reads a few hundred small answers, spread over several connections.
 
 **API access.**
 

@@ -29,7 +29,9 @@ One container, one process, two ports:
 | 8021 | Web interface and API (behind HAProxy/Cloudflare) |
 
 The inverter sends its values on its own (live values about every 20 s; it reconnects
-every 5 minutes). The server never writes anything to the inverter.
+every 5 minutes). The server never changes a setting of the inverter. The only WRITE frames
+it sends ask the inverter's own logs for history (a timestamp to a log id); see the operator
+guide, "History import".
 
 Master/slave systems: only the master connects to ReCT, as with the old portal. The master
 does not push the values of its slaves (PV, battery, SOC); ReCT reads them every 20 s with

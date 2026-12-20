@@ -409,6 +409,14 @@
     "logo_saved": "Logo gespeichert",
     "logo_hint": "PNG, JPEG oder WebP, am besten quadratisch und mindestens 512 × 512 Pixel. ReCT erzeugt daraus die App-Icons. Installierte Apps auf Handys zeigen ein neues Icon oft erst nach Neuinstallation."
   },
+  "history_import": {
+    "start": "Historie importieren",
+    "queued": "Import startet bei der nächsten Verbindung des Wechselrichters (innerhalb von 5 Minuten).",
+    "running": "Historie wird importiert …",
+    "waiting": "Import wartet auf die nächste Verbindung des Wechselrichters.",
+    "never": "Historie noch nicht importiert.",
+    "done": "Historie: {samples} 5-Minuten-Werte und {days} Tage ergänzt, zuletzt {ago}."
+  },
   "errors": {
     "unknown": "Fehler {status}",
     "network": "Keine Verbindung zum Server",

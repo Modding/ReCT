@@ -1,8 +1,9 @@
 """TCP 8899: accepts the portal connection of the inverters.
 
-The inverter pushes RESPONSE frames on its own. The only thing ever sent back
-are READ requests for the master/slave values in POLL_NAMES, which the master
-does not push. There is no write path.
+The inverter pushes RESPONSE frames on its own. Sent back are READ requests for
+the master/slave values in POLL_NAMES, which the master does not push, and the
+requests of the history import (history.py): WRITE frames carrying a timestamp,
+only to the inverter's log ids. No setting of the inverter is ever written.
 Values that arrive before inverter_sn (sent every ~30 s) are held per
 connection until the serial number identifies the inverter.
 """
@@ -15,6 +16,7 @@ from rctclient.registry import REGISTRY
 from rctclient.types import Command
 from rctclient.utils import decode_value
 
+from . import history
 from .live import SLAVE_DATA, SN_RE, Hub, clean, is_excluded
 
 log = logging.getLogger("rect.ingest")
@@ -43,6 +45,21 @@ class Connection:
         self.inverter = None
         self.pending: dict[str, object] = {}
         self.valid_frames = 0
+        self.importer: asyncio.Task | None = None
+        self._log_waiter: tuple[int, asyncio.Future] | None = None
+        self._log_lock = asyncio.Lock()
+
+    async def read_log(self, object_id: int, ts: int) -> dict[int, float]:
+        """Asks one inverter log for its entries up to ts; one request at a time."""
+        async with self._log_lock:
+            future = asyncio.get_running_loop().create_future()
+            self._log_waiter = (object_id, future)
+            try:
+                self.writer.write(history.log_request(object_id, ts))
+                await self.writer.drain()
+                return await asyncio.wait_for(future, history.REQUEST_TIMEOUT_S)
+            finally:
+                self._log_waiter = None
 
     async def poll(self) -> None:
         try:
@@ -96,12 +113,19 @@ class Connection:
         finally:
             if poller:
                 poller.cancel()
+            if self.importer:
+                self.importer.cancel()
             self.writer.close()
 
     def on_frame(self, frame: ReceiveFrame) -> None:
         if self.inverter:
             self.inverter.touch()
         if frame.command not in (Command.RESPONSE, Command.LONG_RESPONSE):
+            return
+        if frame.id in history.ALLOWED_IDS:
+            waiter = self._log_waiter
+            if waiter and waiter[0] == frame.id and not waiter[1].done():
+                waiter[1].set_result(history.decode_log(bytes(frame.data)))
             return
         try:
             info = REGISTRY.get_by_id(frame.id)
@@ -131,3 +155,4 @@ class Connection:
         for name, pending_value in self.pending.items():
             self.inverter.update(name, pending_value)
         self.pending.clear()
+        self.importer = asyncio.create_task(history.run(self.read_log, self.hub, self.inverter))

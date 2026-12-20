@@ -409,6 +409,14 @@
     "logo_saved": "Logo saved",
     "logo_hint": "PNG, JPEG or WebP, ideally square and at least 512 × 512 pixels. ReCT makes the app icons from it. Installed apps on phones often only show a new icon after reinstalling."
   },
+  "history_import": {
+    "start": "Import history",
+    "queued": "Import starts at the next connection of the inverter (within 5 minutes).",
+    "running": "History import running …",
+    "waiting": "History import waits for the next connection of the inverter.",
+    "never": "History not imported yet.",
+    "done": "History import: {samples} 5-minute values and {days} days added, last run {ago}."
+  },
   "errors": {
     "unknown": "Error {status}",
     "network": "No connection to the server",

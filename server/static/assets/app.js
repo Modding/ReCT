@@ -138,6 +138,13 @@ function esc(value) {
 const kw = (w) => (w == null ? "–" : F2.format(Math.abs(w) / 1000));
 const kwh = (wh) => (wh == null ? "–" : F1.format(wh / 1000));
 
+function historyStatus(h, now) {
+  if (h.running) return t("history_import.running");
+  if (h.requested) return t("history_import.waiting");
+  if (!h.last_done) return t("history_import.never");
+  return t("history_import.done", { samples: F0.format(h.samples), days: F0.format(h.days), ago: ago(now - h.last_done) });
+}
+
 function ago(seconds) {
   if (seconds == null) return t("ago.never");
   if (seconds < 60) return t("ago.s", { n: Math.max(0, Math.round(seconds)) });
@@ -1344,7 +1351,9 @@ async function renderAdmin() {
                 <td><strong>${esc(i.name || i.sn)}</strong><br><small class="muted mono">${esc(i.sn)}</small></td>
                 <td><span class="badge ${i.online ? "ok" : "warn"}">${t(i.online ? "admin.online" : "admin.offline")}</span><br><small class="muted">${ago(now - i.last_seen)}</small></td>
                 <td><small>${esc(i.users.join(", ") || "–")}</small></td>
-              </tr>`
+              </tr>
+              <tr><td colspan="3"><small class="muted">${historyStatus(i.history, now)}</small>
+                ${i.history.running || i.history.requested ? "" : `<button class="btn small" data-action="history-import" data-sn="${esc(i.sn)}">${t("history_import.start")}</button>`}</td></tr>`
             )
             .join("")}</table>`
         : `<p class="muted">${t("admin.none_connected")}</p>`}
@@ -1562,6 +1571,11 @@ const actions = {
     const d = new Date(y, m - 1 + Number(el.dataset.step), 1);
     state.month = localDate(d).slice(0, 7);
     renderHistory().catch((err) => toast(err.message));
+  },
+  async "history-import"(el) {
+    await api(`/api/admin/inverters/${encodeURIComponent(el.dataset.sn)}/history`, { method: "POST", body: {} });
+    toast(t("history_import.queued"));
+    await refreshAfterAdminChange();
   },
   async "admin-link"(el) {
     const select = document.querySelector(`select[data-link-select="${el.dataset.user}"]`);

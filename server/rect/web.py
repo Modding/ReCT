@@ -18,7 +18,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-from . import access, apikeys, auth, brand, config, economics, export, notify
+from . import access, apikeys, auth, brand, config, economics, export, history, notify
 from .db import Database
 from .live import BUCKET_S, DAILY_FIELDS, SAMPLE_FIELDS, SN_RE, Hub, Inverter, day_bounds
 
@@ -936,8 +936,22 @@ async def admin_inverters(request: web.Request) -> web.Response:
     out = []
     for row in db.q("SELECT sn FROM inverters ORDER BY name, sn"):
         inv = hub.get(row["sn"])
-        out.append({**hub.summary(inv), "last_seen": int(inv.last_seen), "users": users.get(inv.sn, [])})
+        out.append({
+            **hub.summary(inv),
+            "last_seen": int(inv.last_seen),
+            "users": users.get(inv.sn, []),
+            "history": history.state(hub, inv.sn),
+        })
     return web.json_response(out)
+
+
+async def admin_history_import(request: web.Request) -> web.Response:
+    require_admin(request)
+    hub, sn = request.app[HUB], request.match_info["sn"]
+    if hub.get(sn) is None:
+        raise ApiError(404, "inverter_not_found")
+    history.request(hub, sn)
+    return web.json_response(history.state(hub, sn))
 
 
 async def admin_link(request: web.Request) -> web.Response:
@@ -1162,6 +1176,7 @@ def make_app(
     r.add_delete(r"/api/admin/users/{user_id:\d+}", admin_delete_user)
     r.add_post(r"/api/admin/users/{user_id:\d+}/password", admin_reset_password)
     r.add_get("/api/admin/inverters", admin_inverters)
+    r.add_post("/api/admin/inverters/{sn}/history", admin_history_import)
     r.add_post("/api/admin/links", admin_link)
     r.add_delete(r"/api/admin/links/{user_id:\d+}/{sn}", admin_unlink)
     r.add_get("/api/admin/legal", admin_get_legal)
