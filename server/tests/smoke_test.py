@@ -6,6 +6,7 @@ import os
 import sys
 import struct
 import tempfile
+from datetime import date, datetime
 from pathlib import Path
 
 tmp = tempfile.mkdtemp()
@@ -474,6 +475,243 @@ async def main():
         await admin.post("/api/admin/export", json={"mode": "off"})
         check((await (await admin.get("/api/admin/export")).json())["mode"] == "off", "export mode stored")
 
+    # notifications: off by default, checked input, every condition sent once
+    from rect import notify as notify_mod
+    import time as _time
+    sent = []
+
+    async def fake_push(sub, payload):
+        sent.append(("push", json.loads(payload)["title"], json.loads(payload)["body"]))
+        return True
+
+    async def fake_ntfy(server, topic, title, body):
+        sent.append(("ntfy", title, body, server, topic))
+        return True
+
+    notifier = notify_mod.Notifier(db, hub)
+    notifier.send_push, notifier.send_ntfy = fake_push, fake_ntfy
+    check(notify_mod.push_endpoint_ok("https://fcm.googleapis.com/fcm/send/x")
+          and notify_mod.push_endpoint_ok("https://web.push.apple.com/abc")
+          and not notify_mod.push_endpoint_ok("https://fcm.googleapis.com.evil.example/x")
+          and not notify_mod.push_endpoint_ok("http://fcm.googleapis.com/x")
+          and not notify_mod.push_endpoint_ok("https://127.0.0.1/x"), "push endpoints limited to the browser push services")
+    async with TestClient(TestServer(make_app(db, hub, notifier))) as admin:
+        await admin.post("/api/login", json={"username": "admin", "password": "adminpass1"})
+        rules = {"offline_min": 15, "faults": True, "soc_below": 20, "ntfy_topic": "rect-test", "lang": "de"}
+        r = await admin.post("/api/notify", json=rules)
+        check(r.status == 403 and (await r.json())["error"] == "notify_disabled", "notify off by default")
+        await admin.post("/api/admin/notify", json={"mode": "all"})
+        me = await (await admin.get("/api/me")).json()
+        n = await (await admin.get("/api/notify")).json()
+        check(me["notify"] and len(n["vapid_public"]) == 87 and n["ntfy_server"] == "", "notify on, VAPID key created, ntfy off")
+        r = await admin.post("/api/notify", json={**rules, "offline_min": 7})
+        check(r.status == 400, "unknown offline choice rejected")
+        r = await admin.post("/api/notify", json={**rules, "ntfy_topic": "bad topic!"})
+        check(r.status == 400 and (await r.json())["error"] == "ntfy_topic_invalid", "bad ntfy topic rejected")
+        r = await admin.post("/api/notify", json=rules)
+        check(r.status == 200 and (await (await admin.get("/api/notify")).json())["prefs"]["soc_below"] == 20, "notify rules saved")
+        keys = {"p256dh": "B" + "x" * 86, "auth": "y" * 22}
+        r = await admin.post("/api/notify/subscribe", json={"endpoint": "https://push.example.org/x", "keys": keys})
+        check(r.status == 400 and (await r.json())["error"] == "push_endpoint_invalid", "foreign push endpoint rejected")
+        r = await admin.post("/api/notify/subscribe", json={"endpoint": "https://fcm.googleapis.com/fcm/send/t1", "keys": keys})
+        check(r.status == 200 and (await r.json())["devices"] == 1, "push subscription stored")
+        r = await admin.post("/api/admin/ntfy", json={"url": "http://ntfy.example.org"})
+        check(r.status == 400, "ntfy server without https rejected")
+        r = await admin.post("/api/admin/ntfy", json={"url": "https://ntfy.example.org/"})
+        check(r.status == 200 and notify_mod.ntfy_server(db) == "https://ntfy.example.org", "ntfy server stored")
+        r = await admin.post("/api/notify/test", json={"lang": "en"})
+        check(r.status == 200 and (await r.json())["sent"] == 2 and sent[-1][1] == "Test message", f"test message to push and ntfy {sent[-2:]}")
+        sent.clear()
+
+        inv = hub.get("0000A000000001")
+        inv.touch()
+        await notifier.check()
+        faults = [m for m in sent if m[0] == "push"]
+        check(len(sent) == 2 and "Fehler" in faults[0][1] and "64" in faults[0][2] and "67" in faults[0][2], f"faults notified once per channel {sent}")
+        check(sent[1][3:] == ("https://ntfy.example.org", "rect-test"), "ntfy gets the same message")
+        sent.clear()
+        await notifier.check()
+        check(sent == [], "active faults not repeated")
+        inv.values["net.soc_av"] = (0.1, _time.time())
+        await notifier.check()
+        check(len(sent) == 2 and "10 %" in sent[0][2], f"battery low notified {sent[:1]}")
+        sent.clear()
+        await notifier.check(_time.time() + 16 * 60)
+        check(len(sent) == 2 and "offline" in sent[0][1], f"offline notified {sent[:1]}")
+        sent.clear()
+        await notifier.check(_time.time() + 17 * 60)
+        check(sent == [], "offline not repeated")
+        await notifier.check()
+        check(len(sent) == 2 and "wieder online" in sent[0][1], f"back online notified {sent[:1]}")
+        sent.clear()
+        inv.values["net.soc_av"] = (0.5, _time.time())
+        await admin.post("/api/admin/notify", json={"mode": "selected"})
+        inv.values.pop("fault[2].flt")
+        await notifier.check()
+        check(sent == [], "no messages without access")
+        await admin.post("/api/admin/users/1/notify", json={"enabled": True})
+        await notifier.check()
+        check(len(sent) == 2 and "behoben" in sent[0][1], f"faults cleared notified {sent[:1]}")
+        r = await admin.post("/api/notify/unsubscribe", json={"endpoint": "https://fcm.googleapis.com/fcm/send/t1"})
+        check((await r.json())["devices"] == 0, "push subscription removed")
+
+    # economics: tariffs, prices, calculation
+    from rect import economics as eco
+    sample_day = "2025-12-16"
+    async with TestClient(TestServer(make_app(db, hub))) as admin:
+        await admin.post("/api/login", json={"username": "admin", "password": "adminpass1"})
+        base = "/api/inverters/0000A000000001"
+        r = await admin.get(f"{base}/economics?period=2025-12")
+        check(r.status == 403 and (await r.json())["error"] == "economics_disabled", "economics off by default")
+        await admin.post("/api/admin/economics", json={"mode": "all"})
+        rep = await (await admin.get(f"{base}/economics?period=2025-12")).json()
+        check(rep["total"] and rep["total"]["benefit"] is None and rep["tariffs"] == {"import": False, "export": False},
+              "report without tariffs: energy only")
+        r = await admin.post(f"{base}/tariffs", json={"direction": "import", "valid_from": "2025-01-01", "kind": "fixed", "price": 1500})
+        check(r.status == 400 and (await r.json())["error"] == "tariff_price_invalid", "price out of range rejected")
+        r = await admin.post(f"{base}/tariffs", json={"direction": "import", "valid_from": "2025-01-01", "kind": "tou", "price": 30,
+                                                      "windows": [{"from": "22:00", "to": "22:00", "price": 20}]})
+        check(r.status == 400 and (await r.json())["error"] == "tariff_window_invalid", "empty time window rejected")
+        r = await admin.post(f"{base}/tariffs", json={"direction": "import", "valid_from": "2025-01-01", "kind": "fixed", "price": 30})
+        r2 = await admin.post(f"{base}/tariffs", json={"direction": "export", "valid_from": "2025-01-01", "kind": "fixed", "price": 8})
+        check(r.status == 200 and r2.status == 200, "fixed tariffs saved")
+        rep = await (await admin.get(f"{base}/economics?period=2025-12")).json()
+        row = db.one("SELECT * FROM samples WHERE sn = '0000A000000001' ORDER BY ts LIMIT 1")
+        h = live.BUCKET_S / 3600
+        grid_in, grid_out, house = row["grid_in"] * h, row["grid_out"] * h, row["house"] * h
+        expect_rev = grid_out / 1000 * 8 / 100
+        expect_sav = max(house - grid_in, 0) / 1000 * 30 / 100
+        day = next(x for x in rep["rows"] if x["key"] == sample_day)
+        check(abs(day["revenue"] - expect_rev) < 1e-9 and abs(day["savings"] - expect_sav) < 1e-9
+              and abs(day["benefit"] - expect_rev - expect_sav) < 1e-9, f"fixed prices applied {day['benefit']}")
+        check(rep["total"]["autarky"] is not None and 0 <= rep["total"]["autarky"] <= 1, "autarky in 0..1")
+        year = await (await admin.get(f"{base}/economics?period=2025")).json()
+        check([x["key"] for x in year["rows"]] == ["2025-12"], "year report by month")
+
+        # time-of-use: the sample lies inside the 22:00-06:00 window or not; check against the pricer
+        await admin.post(f"{base}/tariffs", json={"direction": "import", "valid_from": "2025-06-01", "kind": "tou", "price": 40,
+                                                  "windows": [{"from": "22:00", "to": "06:00", "price": 20}]})
+        import sqlite3 as _sq
+        conn = _sq.connect(db.path); conn.row_factory = _sq.Row
+        pricer = eco.Pricer(conn, "0000A000000001", date.fromisoformat(sample_day), date.fromisoformat(sample_day))
+        night = int(datetime(2025, 12, 16, 23, 30, tzinfo=config.TZ).timestamp())
+        noon = int(datetime(2025, 12, 16, 12, 0, tzinfo=config.TZ).timestamp())
+        check(pricer.at("import", night) == 20 and pricer.at("import", noon) == 40 and pricer.at("export", noon) == 8,
+              "time-of-use window across midnight")
+        check(abs(pricer.day_mean("import", date.fromisoformat(sample_day)) - (8 * 20 + 16 * 40) / 24) < 1e-9, "time-of-use day mean")
+
+        # dynamic prices from CSV
+        csv_text = "time;price\n2025-12-16T00:00;10,0\n2025-12-16T01:00;20,0\n2025-12-16T02:00;30\n"
+        r = await admin.post(f"{base}/prices", json={"csv": "nonsense\nmore nonsense"})
+        check(r.status == 400 and (await r.json())["error"] == "prices_csv_invalid", "bad CSV rejected")
+        r = await admin.post(f"{base}/prices", json={"csv": csv_text})
+        res = await r.json()
+        check(r.status == 200 and res["rows"] == 3 and res["csv"]["count"] == 3, f"CSV prices stored {res}")
+        await admin.post(f"{base}/tariffs", json={"direction": "import", "valid_from": "2025-12-01", "kind": "dynamic",
+                                                  "source": "csv", "surcharge": 10, "vat": 19})
+        pricer = eco.Pricer(conn, "0000A000000001", date.fromisoformat(sample_day), date.fromisoformat(sample_day))
+        t1 = int(datetime(2025, 12, 16, 1, 30, tzinfo=config.TZ).timestamp())
+        check(abs(pricer.at("import", t1) - (20 + 10) * 1.19) < 1e-9 and pricer.at("import", noon) is None, "dynamic price with surcharge and VAT")
+        rep = await (await admin.get(f"{base}/economics?period=2025-12")).json()
+        day = next(x for x in rep["rows"] if x["key"] == sample_day)
+        check(day["cost"] is None and rep["total"]["benefit"] is None, "missing dynamic prices give no amount")
+        conn.close()
+        tariffs = (await (await admin.get(f"{base}/tariffs")).json())["tariffs"]
+        check(len(tariffs) == 4 and tariffs[0]["direction"] == "export", "tariffs listed")
+        for tr in tariffs:
+            if tr["kind"] == "dynamic":
+                r = await admin.delete(f"{base}/tariffs/{tr['id']}")
+                check(r.status == 200, "tariff deleted")
+        r = await admin.delete(f"{base}/tariffs/99999")
+        check(r.status == 404, "unknown tariff 404")
+        r = await admin.delete(f"{base}/prices")
+        check(r.status == 200 and db.one("SELECT COUNT(*) AS n FROM prices")["n"] == 0, "uploaded prices deleted")
+        market = eco.MarketPrices(db)
+        calls = []
+
+        async def fake_fetch(source, start, end):
+            calls.append((source, start, end))
+            return [(start, start + 3600, 12.5)] if start < _time.time() else []
+
+        market.fetch = fake_fetch
+        await admin.post(f"{base}/tariffs", json={"direction": "export", "valid_from": "2025-12-10", "kind": "dynamic",
+                                                  "source": "awattar-de", "surcharge": 0, "vat": 0})
+        await market.update()
+        stored = db.one("SELECT COUNT(*) AS n FROM prices WHERE source = 'awattar-de'")["n"]
+        check(calls and all(c[0] == "awattar-de" for c in calls) and len(calls) <= eco.MARKET_MAX_CHUNKS and stored == len(calls) - (1 if calls[-1][1] > _time.time() else 0),
+              f"market prices fetched in chunks ({len(calls)} calls, {stored} rows)")
+        calls.clear()
+        await market.update()
+        check(len(calls) <= 2, f"market prices continue where they stopped ({len(calls)} calls)")
+        db.run("DELETE FROM tariffs WHERE source = 'awattar-de'")
+        db.run("DELETE FROM prices")
+        rows = eco.parse_csv("2025-12-16 00:00,10.5\n2025-12-16 00:15,11\n2025-12-16 00:30,12")
+        check([r[1] - r[0] for r in rows] == [900, 900, 900], "CSV with comma separator and 15-minute steps")
+        async with TestClient(TestServer(make_app(db, hub))) as anon:
+            r = await anon.get(f"{base}/tariffs")
+            check(r.status == 401, "tariffs need login")
+
+    # branding: name, colours with contrast check, logo with icons, source link stays
+    from rect import brand as brand_mod
+    import base64 as _b64, io as _io
+    from PIL import Image as _Image
+    async with TestClient(TestServer(make_app(db, hub))) as admin:
+        await admin.post("/api/login", json={"username": "admin", "password": "adminpass1"})
+        page = await (await admin.get("/")).text()
+        check("<title>ReCT</title>" in page and "/brand.css?v=" in page and "__BRAND" not in page, "index without branding")
+        cfg = await (await admin.get("/api/config")).json()
+        check(cfg["brand"]["name"] == "ReCT" and cfg["brand"]["custom"] is False, "config brand default")
+        check((await (await admin.get("/brand.css")).text()) == "", "no brand CSS by default")
+        r = await admin.get("/brand/icon-192.png")
+        check(r.status == 200 and (await r.read())[:4] == b"\x89PNG", "default icon served as fallback")
+        check((await admin.get("/brand/../rect.db")).status == 404 and (await admin.get("/brand/whatever")).status == 404,
+              "only known brand files")
+        r = await admin.post("/api/admin/brand", json={"name": "Solar Werk", "footer": "", "colors": {"accent": "#ffff00"}})
+        check(r.status == 400 and (await r.json())["error"] == "brand_contrast_accent", "unreadable accent rejected")
+        r = await admin.post("/api/admin/brand", json={"name": "Solar Werk", "footer": "",
+                                                       "colors": {"light": {"text": "#eeeeee"}}})
+        check(r.status == 400 and (await r.json())["error"] == "brand_contrast_text", "unreadable text colour rejected")
+        r = await admin.post("/api/admin/brand", json={"name": "x" * 41, "footer": "", "colors": {}})
+        check(r.status == 400 and (await r.json())["error"] == "brand_name_invalid", "long name rejected")
+        r = await admin.post("/api/admin/brand", json={"name": "Solar <Werk>", "footer": "Hilfe: 0800 123",
+                                                       "colors": {"accent": "#1d4ed8", "dark": {"bg": "#000000"}}})
+        check(r.status == 200 and (await r.json())["brand"]["custom"], "branding saved")
+        page = await (await admin.get("/")).text()
+        check("<title>Solar &lt;Werk&gt;</title>" in page and 'content="#1d4ed8"' in page, "index uses name (escaped) and colour")
+        css_text = await (await admin.get("/brand.css")).text()
+        check("--accent: #1d4ed8" in css_text and "prefers-color-scheme: dark" in css_text and "--bg: #000000" in css_text,
+              "brand CSS overrides variables")
+        man = await (await admin.get("/manifest.webmanifest")).json()
+        check(man["name"] == "Solar <Werk>" and man["theme_color"] == "#1d4ed8" and all(i["src"].startswith("/brand/") for i in man["icons"]),
+              "manifest uses branding")
+        r = await admin.post("/api/admin/brand/logo", json={"image": "data:image/svg+xml;base64," + _b64.b64encode(b"<svg onload='x'/>").decode()})
+        check(r.status == 400 and (await r.json())["error"] == "brand_logo_invalid", "SVG logo rejected")
+        small = _io.BytesIO(); _Image.new("RGB", (64, 64), "red").save(small, "PNG")
+        r = await admin.post("/api/admin/brand/logo", json={"image": _b64.b64encode(small.getvalue()).decode()})
+        check(r.status == 400 and (await r.json())["error"] == "brand_logo_size", "tiny logo rejected")
+        rev_before = db.setting("brand.rev")
+        logo = _io.BytesIO(); _Image.new("RGBA", (600, 300), (200, 30, 30, 255)).save(logo, "WEBP")
+        r = await admin.post("/api/admin/brand/logo", json={"image": "data:image/webp;base64," + _b64.b64encode(logo.getvalue()).decode()})
+        check(r.status == 200 and db.setting("brand.rev") != rev_before, "WebP logo accepted")
+        sizes = {}
+        for name in ("logo", "icon-192.png", "icon-512.png", "icon-maskable-512.png", "apple-touch-icon.png", "favicon"):
+            data = await (await admin.get(f"/brand/{name}")).read()
+            sizes[name] = _Image.open(_io.BytesIO(data)).size
+        check(sizes == {"logo": (512, 512), "icon-192.png": (192, 192), "icon-512.png": (512, 512),
+                        "icon-maskable-512.png": (512, 512), "apple-touch-icon.png": (180, 180), "favicon": (32, 32)},
+              f"icons made from logo {sizes}")
+        corner = _Image.open(config.DATA_DIR / "brand" / "icon-maskable-512.png").getpixel((0, 0))
+        check(corner[:3] == (0x1d, 0x4e, 0xd8), "maskable icon on accent colour")
+        async with TestClient(TestServer(make_app(db, hub))) as anon:
+            r = await anon.post("/api/admin/brand", json={"name": "Evil", "footer": "", "colors": {}})
+            check(r.status in (401, 403), "branding needs admin")
+            check((await anon.get("/brand/logo")).status == 200, "logo public (login page)")
+        r = await admin.delete("/api/admin/brand/logo")
+        check(r.status == 200 and not (config.DATA_DIR / "brand" / "logo.png").exists(), "logo removed")
+        await admin.post("/api/admin/brand", json={"name": "", "footer": "", "colors": {}})
+        cfg = await (await admin.get("/api/config")).json()
+        check(cfg["brand"] == {**cfg["brand"], "name": "ReCT", "custom": False}, "branding reset")
+
     # language files: same keys everywhere, every API error code translated
     import re
     i18n = Path(__file__).resolve().parent.parent / "static" / "assets" / "i18n"
@@ -490,6 +728,8 @@ async def main():
         check(other == en, f"language {code}: same keys as en (missing {sorted(en - other)[:5]}, extra {sorted(other - en)[:5]})")
     web_src = (Path(__file__).resolve().parent.parent / "rect" / "web.py").read_text(encoding="utf-8")
     codes = set(re.findall(r'ApiError\(\d+, "([a-z_]+)"\)', web_src))
+    eco_src = (Path(__file__).resolve().parent.parent / "rect" / "economics.py").read_text(encoding="utf-8")
+    codes |= set(re.findall(r'Invalid\("([a-z_]+)"\)', eco_src))
     missing = sorted(c for c in codes if f"errors.{c}" not in en)
     check(codes and not missing, f"API error codes translated (missing {missing})")
 

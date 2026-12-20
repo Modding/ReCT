@@ -7,6 +7,7 @@ Meant to run behind a TLS-terminating reverse proxy.
 
 import asyncio
 import hashlib
+import html
 import json
 import logging
 import mimetypes
@@ -17,7 +18,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-from . import access, apikeys, auth, config, export
+from . import access, apikeys, auth, brand, config, economics, export, notify
 from .db import Database
 from .live import BUCKET_S, DAILY_FIELDS, SAMPLE_FIELDS, SN_RE, Hub, Inverter, day_bounds
 
@@ -42,6 +43,9 @@ CSP = (
 
 DB = web.AppKey("db", Database)
 HUB = web.AppKey("hub", Hub)
+NOTIFIER = web.AppKey("notifier", notify.Notifier)
+MARKET = web.AppKey("market", economics.MarketPrices)
+USER_COLUMNS = "u.id, u.username, u.is_admin, " + ", ".join(f"u.{f}_enabled" for f in access.FEATURES)
 
 login_limiter = auth.Limiter(max_failures=5, window_s=300)
 pair_limiter = auth.Limiter(max_failures=5, window_s=900)
@@ -49,7 +53,11 @@ pair_limiter = auth.Limiter(max_failures=5, window_s=900)
 api_limiter = auth.Limiter(max_failures=60, window_s=60)
 # Exports per user and 10 minutes; at most two are built at the same time.
 export_limiter = auth.Limiter(max_failures=10, window_s=600)
+# Test notifications per user and 10 minutes.
+notify_test_limiter = auth.Limiter(max_failures=5, window_s=600)
 _export_slots = asyncio.Semaphore(2)
+_report_slots = asyncio.Semaphore(2)  # economics reports, built in worker threads
+PERIOD_RE = re.compile(r"^\d{4}(-(0[1-9]|1[0-2]))?$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 mimetypes.add_type("application/manifest+json", ".webmanifest")
@@ -132,7 +140,7 @@ def current_user(request: web.Request):
     if not token:
         return None
     return request.app[DB].one(
-        """SELECT u.id, u.username, u.is_admin, u.api_enabled, u.export_enabled FROM sessions s JOIN users u ON u.id = s.user_id
+        f"""SELECT {USER_COLUMNS} FROM sessions s JOIN users u ON u.id = s.user_id
            WHERE s.token_hash = ? AND s.expires_at > ?""",
         auth.token_hash(token), int(time.time()),
     )
@@ -198,8 +206,35 @@ def versioned(name: str, content_type: str):
     return handler
 
 
-async def manifest(request: web.Request) -> web.FileResponse:
-    return web.FileResponse(STATIC_DIR / "manifest.webmanifest")
+INDEX_HTML = (STATIC_DIR / "index.html").read_text(encoding="utf-8").replace("__VERSION__", VERSION)
+BASE_MANIFEST = json.loads((STATIC_DIR / "manifest.webmanifest").read_text(encoding="utf-8"))
+
+
+async def index(request: web.Request) -> web.Response:
+    """The app shell with the name, colour and icons of the instance's branding."""
+    s = brand.settings(request.app[DB])
+    page = (
+        INDEX_HTML.replace("__BRAND_NAME__", html.escape(s["name"]))
+        .replace("__THEME_COLOR__", s["colors"].get("accent", BASE_MANIFEST["theme_color"]))
+        .replace("__BRAND_REV__", html.escape(s["rev"]))
+    )
+    return web.Response(text=page, content_type="text/html")
+
+
+async def manifest(request: web.Request) -> web.Response:
+    body = json.dumps(brand.manifest(BASE_MANIFEST, brand.settings(request.app[DB])), ensure_ascii=False)
+    return web.Response(text=body, content_type="application/manifest+json")
+
+
+async def brand_css(request: web.Request) -> web.Response:
+    return web.Response(text=brand.css(brand.settings(request.app[DB])), content_type="text/css")
+
+
+async def brand_file(request: web.Request) -> web.FileResponse:
+    path = brand.file_for(request.match_info["name"], STATIC_DIR / "assets" / "icons")
+    if path is None:
+        raise web.HTTPNotFound()
+    return web.FileResponse(path)
 
 
 # -- account ----------------------------------------------------------------
@@ -217,9 +252,15 @@ def legal_links(db: Database) -> dict:
     return links
 
 
+def brand_info(db: Database) -> dict:
+    s = brand.settings(db)
+    return {"name": s["name"], "footer": s["footer"], "rev": s["rev"], "custom": brand.is_custom(s)}
+
+
 async def get_config(request: web.Request) -> web.Response:
+    db = request.app[DB]
     return web.json_response(
-        {"allow_registration": config.ALLOW_REGISTRATION, "legal": legal_links(request.app[DB])}
+        {"allow_registration": config.ALLOW_REGISTRATION, "legal": legal_links(db), "brand": brand_info(db)}
     )
 
 
@@ -227,14 +268,17 @@ async def legal_page(request: web.Request) -> web.Response:
     """Imprint or privacy policy as entered by the admin. Public: required without login.
     The HTML comes from the admin; the CSP blocks scripts and inline styles in it."""
     kind = request.match_info["kind"]
-    content = request.app[DB].setting(f"legal.{kind}.html") if kind in LEGAL_KINDS else ""
+    db = request.app[DB]
+    content = db.setting(f"legal.{kind}.html") if kind in LEGAL_KINDS else ""
     if not content:
         raise web.HTTPNotFound()
+    s = brand.settings(db)
     page = (
         "<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n"
         "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
-        "<meta name=\"robots\" content=\"noindex\">\n<title>ReCT</title>\n"
+        f"<meta name=\"robots\" content=\"noindex\">\n<title>{html.escape(s['name'])}</title>\n"
         f"<link rel=\"stylesheet\" href=\"/assets/style.css?v={VERSION}\">\n"
+        f"<link rel=\"stylesheet\" href=\"/brand.css?v={html.escape(s['rev'])}\">\n"
         f"</head>\n<body>\n<main class=\"content\"><article class=\"card legal\">\n{content}\n"
         "</article></main>\n</body>\n</html>\n"
     )
@@ -306,6 +350,8 @@ async def me(request: web.Request) -> web.Response:
             "api": access.allowed(db, "api", user),
             "api_keys": apikeys.count(db, user["id"]),
             "export": access.allowed(db, "export", user),
+            "notify": access.allowed(db, "notify", user),
+            "economics": access.allowed(db, "economics", user),
             "retention_days": config.RETENTION_DAYS,
         }
     )
@@ -595,6 +641,161 @@ async def delete_key(request: web.Request) -> web.Response:
     return web.json_response({"ok": True})
 
 
+# -- notifications --------------------------------------------------------------
+
+
+def require_notify(request: web.Request):
+    user = require_user(request)
+    if not access.allowed(request.app[DB], "notify", user):
+        raise ApiError(403, "notify_disabled")
+    return user
+
+
+async def get_notify(request: web.Request) -> web.Response:
+    user = require_user(request)
+    db = request.app[DB]
+    allowed = access.allowed(db, "notify", user)
+    return web.json_response(
+        {
+            "allowed": allowed,
+            "prefs": notify.prefs(db, user["id"]),
+            "devices": notify.device_count(db, user["id"]),
+            "vapid_public": notify.vapid_public(db) if allowed else "",
+            "ntfy_server": notify.ntfy_server(db),
+            "offline_choices": notify.OFFLINE_CHOICES,
+            "soc_choices": notify.SOC_CHOICES,
+        }
+    )
+
+
+async def set_notify(request: web.Request) -> web.Response:
+    user = require_notify(request)
+    data = await read_json(request)
+    offline_min, soc_below = data.get("offline_min"), data.get("soc_below")
+    topic, lang = text(data, "ntfy_topic"), text(data, "lang")
+    if offline_min not in notify.OFFLINE_CHOICES or soc_below not in notify.SOC_CHOICES or not isinstance(data.get("faults"), bool):
+        raise ApiError(400, "invalid_request")
+    if topic and not notify.TOPIC_RE.match(topic):
+        raise ApiError(400, "ntfy_topic_invalid")
+    if not re.fullmatch(r"[a-z]{2}", lang):
+        lang = "en"
+    values = {"offline_min": offline_min, "faults": data["faults"], "soc_below": soc_below, "ntfy_topic": topic, "lang": lang}
+    notify.save_prefs(request.app[DB], user["id"], values)
+    return web.json_response({"ok": True})
+
+
+async def push_subscribe(request: web.Request) -> web.Response:
+    user = require_notify(request)
+    data = await read_json(request)
+    keys = data.get("keys") if isinstance(data.get("keys"), dict) else {}
+    endpoint, p256dh, auth_secret = text(data, "endpoint"), text(keys, "p256dh"), text(keys, "auth")
+    if not notify.push_endpoint_ok(endpoint):
+        raise ApiError(400, "push_endpoint_invalid")
+    if not (re.fullmatch(r"[A-Za-z0-9_-]{40,200}", p256dh) and re.fullmatch(r"[A-Za-z0-9_-]{10,64}", auth_secret)):
+        raise ApiError(400, "invalid_request")
+    db = request.app[DB]
+    known = db.one("SELECT 1 FROM push_subscriptions WHERE user_id = ? AND endpoint = ?", user["id"], endpoint)
+    if not known and notify.device_count(db, user["id"]) >= notify.MAX_SUBSCRIPTIONS:
+        raise ApiError(400, "push_limit")
+    notify.subscribe(db, user["id"], endpoint, p256dh, auth_secret)
+    return web.json_response({"ok": True, "devices": notify.device_count(db, user["id"])})
+
+
+async def push_unsubscribe(request: web.Request) -> web.Response:
+    user = require_user(request)
+    db = request.app[DB]
+    notify.unsubscribe(db, user["id"], text(await read_json(request), "endpoint"))
+    return web.json_response({"ok": True, "devices": notify.device_count(db, user["id"])})
+
+
+async def notify_test(request: web.Request) -> web.Response:
+    user = require_notify(request)
+    limit = f"notify-test:{user['id']}"
+    if notify_test_limiter.blocked(limit):
+        raise ApiError(429, "too_many_requests")
+    notify_test_limiter.fail(limit)
+    lang = text(await read_json(request), "lang")
+    if not re.fullmatch(r"[a-z]{2}", lang):
+        lang = notify.prefs(request.app[DB], user["id"])["lang"]
+    title = notify.TEXTS.get(lang, "notify.test_title")
+    sent = await request.app[NOTIFIER].send(user["id"], title, notify.TEXTS.get(lang, "notify.test_body"), "test")
+    if not sent:
+        raise ApiError(400, "notify_no_channel")
+    return web.json_response({"ok": True, "sent": sent})
+
+
+# -- economics ------------------------------------------------------------------
+
+
+def economics_inverter(request: web.Request) -> Inverter:
+    """The system of the URL, for users with the economics feature; everyone who sees
+    a system may edit its prices (family members share one tariff)."""
+    user = require_user(request)
+    if not access.allowed(request.app[DB], "economics", user):
+        raise ApiError(403, "economics_disabled")
+    return inverter_for(request, user)
+
+
+async def economics_report(request: web.Request) -> web.Response:
+    inv = economics_inverter(request)
+    period = request.query.get("period", "")
+    if not PERIOD_RE.match(period):
+        period = datetime.now(config.TZ).strftime("%Y-%m")
+    async with _report_slots:
+        data = await asyncio.get_running_loop().run_in_executor(None, economics.report, request.app[DB].path, inv.sn, period)
+    return web.json_response(data)
+
+
+async def list_tariffs(request: web.Request) -> web.Response:
+    inv = economics_inverter(request)
+    db = request.app[DB]
+    return web.json_response(
+        {"tariffs": economics.tariffs(db, inv.sn), "csv": economics.price_range(db, f"csv:{inv.sn}"),
+         "sources": economics.SOURCES}
+    )
+
+
+async def add_tariff(request: web.Request) -> web.Response:
+    inv = economics_inverter(request)
+    try:
+        tariff = economics.check_tariff(await read_json(request))
+    except economics.Invalid as exc:
+        raise ApiError(400, str(exc)) from None
+    economics.save_tariff(request.app[DB], inv.sn, tariff)
+    if tariff["source"].startswith("awattar-"):
+        request.app[MARKET].wakeup.set()  # fetch the market prices now
+    return web.json_response({"ok": True})
+
+
+async def delete_tariff(request: web.Request) -> web.Response:
+    inv = economics_inverter(request)
+    cursor = request.app[DB].run("DELETE FROM tariffs WHERE id = ? AND sn = ?", int(request.match_info["tariff_id"]), inv.sn)
+    if cursor.rowcount == 0:
+        raise ApiError(404, "tariff_not_found")
+    return web.json_response({"ok": True})
+
+
+async def upload_prices(request: web.Request) -> web.Response:
+    """Prices of a dynamic tariff as CSV (time;price in ct/kWh), e.g. from the supplier's bill."""
+    inv = economics_inverter(request)
+    csv_text = (await read_json(request)).get("csv")
+    if not isinstance(csv_text, str):
+        raise ApiError(400, "invalid_request")
+    try:
+        rows = economics.parse_csv(csv_text)
+    except economics.Invalid as exc:
+        raise ApiError(400, str(exc)) from None
+    db = request.app[DB]
+    economics.store_prices(db, f"csv:{inv.sn}", rows)
+    return web.json_response({"ok": True, "rows": len(rows), "csv": economics.price_range(db, f"csv:{inv.sn}")})
+
+
+async def delete_prices(request: web.Request) -> web.Response:
+    inv = economics_inverter(request)
+    request.app[DB].run("DELETE FROM prices WHERE source = ?", f"csv:{inv.sn}")
+    return web.json_response({"ok": True})
+
+
 # -- public API (API key, read-only) ------------------------------------------
 
 
@@ -672,7 +873,7 @@ async def admin_users(request: web.Request) -> web.Response:
     keys: dict[int, list[dict]] = {}
     for key in apikeys.describe(db):
         keys.setdefault(key["user_id"], []).append(key)
-    users = db.q("SELECT id, username, is_admin, api_enabled, export_enabled FROM users ORDER BY username COLLATE NOCASE")
+    users = db.q(f"SELECT {USER_COLUMNS} FROM users u ORDER BY u.username COLLATE NOCASE")
     return web.json_response(
         [
             {
@@ -680,8 +881,7 @@ async def admin_users(request: web.Request) -> web.Response:
                 "username": u["username"],
                 "is_admin": bool(u["is_admin"]),
                 "inverters": links.get(u["id"], []),
-                "api_enabled": bool(u["api_enabled"]),
-                "export_enabled": bool(u["export_enabled"]),
+                **{f"{f}_enabled": bool(u[f"{f}_enabled"]) for f in access.FEATURES},
                 "api_keys": keys.get(u["id"], []),
             }
             for u in users
@@ -815,6 +1015,62 @@ def admin_user_access(feature: str):
     return handler
 
 
+async def admin_get_ntfy(request: web.Request) -> web.Response:
+    require_admin(request)
+    return web.json_response({"url": request.app[DB].setting("notify.ntfy_url")})
+
+
+async def admin_set_ntfy(request: web.Request) -> web.Response:
+    require_admin(request)
+    url = text(await read_json(request), "url").rstrip("/")
+    if url and not (URL_RE.match(url) and url.startswith("https://")):
+        raise ApiError(400, "ntfy_url_invalid")
+    request.app[DB].set_setting("notify.ntfy_url", url)
+    return web.json_response({"ok": True, "url": url})
+
+
+async def admin_get_brand(request: web.Request) -> web.Response:
+    require_admin(request)
+    s = brand.settings(request.app[DB])
+    return web.json_response({**s, "defaults": brand.DEFAULTS, "default_name": brand.DEFAULT_NAME})
+
+
+async def admin_set_brand(request: web.Request) -> web.Response:
+    require_admin(request)
+    data = await read_json(request)
+    try:
+        name = brand.check_text(data.get("name", ""), brand.MAX_NAME_LEN, "brand_name_invalid") or brand.DEFAULT_NAME
+        footer = brand.check_text(data.get("footer", ""), brand.MAX_FOOTER_LEN, "brand_footer_invalid")
+        colors = brand.check_colors(data.get("colors", {}))
+    except brand.Invalid as exc:
+        raise ApiError(400, str(exc)) from None
+    db = request.app[DB]
+    brand.save(db, name, footer, colors)
+    return web.json_response({"ok": True, "brand": brand_info(db)})
+
+
+async def admin_brand_logo(request: web.Request) -> web.Response:
+    require_admin(request)
+    data = await read_json(request)
+    db = request.app[DB]
+    try:
+        raw = brand.decode_image(data.get("image"))
+        accent, card = brand.logo_colors(brand.settings(db))
+        async with _hash_slots:  # image work is heavy; share the limit with password hashing
+            await asyncio.get_running_loop().run_in_executor(None, brand.process_logo, raw, accent, card)
+        brand.bump(db)
+    except brand.Invalid as exc:
+        raise ApiError(400, str(exc)) from None
+    return web.json_response({"ok": True, "brand": brand_info(db)})
+
+
+async def admin_delete_brand_logo(request: web.Request) -> web.Response:
+    require_admin(request)
+    db = request.app[DB]
+    brand.delete_logo(db)
+    return web.json_response({"ok": True, "brand": brand_info(db)})
+
+
 async def admin_lock_key(request: web.Request) -> web.Response:
     require_admin(request)
     disabled = (await read_json(request)).get("disabled") is True
@@ -842,14 +1098,21 @@ async def admin_unlink(request: web.Request) -> web.Response:
 # -- app --------------------------------------------------------------------
 
 
-def make_app(db: Database, hub: Hub) -> web.Application:
-    app = web.Application(middlewares=[middleware], client_max_size=256 * 1024)
+def make_app(
+    db: Database, hub: Hub, notifier: notify.Notifier | None = None, market: economics.MarketPrices | None = None
+) -> web.Application:
+    # 4 MiB: room for a year of 15-minute prices (CSV) and a logo upload; other requests are small.
+    app = web.Application(middlewares=[middleware], client_max_size=4 * 1024 * 1024)
     app[DB] = db
     app[HUB] = hub
+    app[NOTIFIER] = notifier or notify.Notifier(db, hub)
+    app[MARKET] = market or economics.MarketPrices(db)
     r = app.router
-    r.add_get("/", versioned("index.html", "text/html"))
+    r.add_get("/", index)
     r.add_get("/sw.js", versioned("sw.js", "text/javascript"))
     r.add_get("/manifest.webmanifest", manifest)
+    r.add_get("/brand.css", brand_css)
+    r.add_get("/brand/{name}", brand_file)
     r.add_static("/assets", STATIC_DIR / "assets")
     r.add_get("/legal/{kind}", legal_page)
 
@@ -870,11 +1133,23 @@ def make_app(db: Database, hub: Hub) -> web.Application:
     r.add_get("/api/inverters/{sn}/users", shared_users)
     r.add_post("/api/inverters/{sn}/share", share)
     r.add_get("/api/export", export_data)
+    r.add_get("/api/inverters/{sn}/economics", economics_report)
+    r.add_get("/api/inverters/{sn}/tariffs", list_tariffs)
+    r.add_post("/api/inverters/{sn}/tariffs", add_tariff)
+    r.add_delete(r"/api/inverters/{sn}/tariffs/{tariff_id:\d+}", delete_tariff)
+    r.add_post("/api/inverters/{sn}/prices", upload_prices)
+    r.add_delete("/api/inverters/{sn}/prices", delete_prices)
 
     r.add_get("/api/keys", list_keys)
     r.add_post("/api/keys", create_key)
     r.add_post(r"/api/keys/{key_id:\d+}", lock_key)
     r.add_delete(r"/api/keys/{key_id:\d+}", delete_key)
+
+    r.add_get("/api/notify", get_notify)
+    r.add_post("/api/notify", set_notify)
+    r.add_post("/api/notify/subscribe", push_subscribe)
+    r.add_post("/api/notify/unsubscribe", push_unsubscribe)
+    r.add_post("/api/notify/test", notify_test)
 
     r.add_get("/api/v1/inverters", v1_inverters)
     r.add_get("/api/v1/inverters/{sn}/live", v1_live)
@@ -891,6 +1166,12 @@ def make_app(db: Database, hub: Hub) -> web.Application:
     r.add_delete(r"/api/admin/links/{user_id:\d+}/{sn}", admin_unlink)
     r.add_get("/api/admin/legal", admin_get_legal)
     r.add_post("/api/admin/legal", admin_set_legal)
+    r.add_get("/api/admin/brand", admin_get_brand)
+    r.add_post("/api/admin/brand", admin_set_brand)
+    r.add_post("/api/admin/brand/logo", admin_brand_logo)
+    r.add_delete("/api/admin/brand/logo", admin_delete_brand_logo)
+    r.add_get("/api/admin/ntfy", admin_get_ntfy)
+    r.add_post("/api/admin/ntfy", admin_set_ntfy)
     for feature in access.FEATURES:
         r.add_get(f"/api/admin/{feature}", admin_get_mode(feature))
         r.add_post(f"/api/admin/{feature}", admin_set_mode(feature))

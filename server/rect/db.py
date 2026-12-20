@@ -11,6 +11,8 @@ CREATE TABLE IF NOT EXISTS users (
     is_admin      INTEGER NOT NULL DEFAULT 0,
     api_enabled   INTEGER NOT NULL DEFAULT 0,  -- API access when the admin allows it per user
     export_enabled INTEGER NOT NULL DEFAULT 0,  -- data export when the admin allows it per user
+    notify_enabled INTEGER NOT NULL DEFAULT 0,  -- notifications when the admin allows them per user
+    economics_enabled INTEGER NOT NULL DEFAULT 0,  -- economics page when the admin allows it per user
     created_at    INTEGER NOT NULL
 );
 
@@ -94,6 +96,58 @@ CREATE TABLE IF NOT EXISTS api_keys (
     last_used_at  INTEGER
 );
 
+-- Notification rules of a user; 0 switches a rule off.
+CREATE TABLE IF NOT EXISTS notify_prefs (
+    user_id     INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    offline_min INTEGER NOT NULL DEFAULT 0,
+    faults      INTEGER NOT NULL DEFAULT 0,
+    soc_below   INTEGER NOT NULL DEFAULT 0,
+    ntfy_topic  TEXT    NOT NULL DEFAULT '',
+    lang        TEXT    NOT NULL DEFAULT 'en'
+);
+
+-- Web Push subscriptions, one per browser or installed app.
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+    id         INTEGER PRIMARY KEY,
+    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    endpoint   TEXT    NOT NULL UNIQUE,
+    p256dh     TEXT    NOT NULL,
+    auth       TEXT    NOT NULL,
+    created_at INTEGER NOT NULL
+);
+
+-- Conditions already notified (offline, soc, fault:<code>), so they are sent once.
+CREATE TABLE IF NOT EXISTS notify_state (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    sn      TEXT    NOT NULL,
+    kind    TEXT    NOT NULL,
+    PRIMARY KEY (user_id, sn, kind)
+) WITHOUT ROWID;
+
+-- Electricity prices of a system, in ct/kWh; each row is valid from its day on.
+CREATE TABLE IF NOT EXISTS tariffs (
+    id         INTEGER PRIMARY KEY,
+    sn         TEXT    NOT NULL REFERENCES inverters(sn) ON DELETE CASCADE,
+    direction  TEXT    NOT NULL,              -- import | export
+    valid_from TEXT    NOT NULL,              -- YYYY-MM-DD
+    kind       TEXT    NOT NULL,              -- fixed | tou | dynamic
+    price      REAL,                          -- fixed price; for tou the price outside the windows
+    windows    TEXT    NOT NULL DEFAULT '[]', -- tou: [{"from": "22:00", "to": "06:00", "price": 25.0}]
+    source     TEXT    NOT NULL DEFAULT '',   -- dynamic: csv | awattar-de | awattar-at
+    surcharge  REAL    NOT NULL DEFAULT 0,    -- dynamic: added to the market price
+    vat        REAL    NOT NULL DEFAULT 0,    -- dynamic: percent on top of price + surcharge
+    UNIQUE (sn, direction, valid_from)
+);
+
+-- Prices of dynamic tariffs in ct/kWh: market prices (awattar-de, awattar-at) or uploaded (csv:<sn>).
+CREATE TABLE IF NOT EXISTS prices (
+    source TEXT    NOT NULL,
+    start  INTEGER NOT NULL,
+    end    INTEGER NOT NULL,
+    price  REAL    NOT NULL,
+    PRIMARY KEY (source, start)
+) WITHOUT ROWID;
+
 -- Inverters of a key that is not valid for all inverters of its user.
 CREATE TABLE IF NOT EXISTS api_key_inverters (
     key_id INTEGER NOT NULL REFERENCES api_keys(id) ON DELETE CASCADE,
@@ -118,7 +172,7 @@ class Database:
         if "pv_slave" not in columns:  # added for master/slave systems
             self.run("ALTER TABLE samples ADD COLUMN pv_slave REAL")
         user_columns = {row["name"] for row in self.q("PRAGMA table_info(users)")}
-        for column in ("api_enabled", "export_enabled"):  # per-user feature switches, added later
+        for column in ("api_enabled", "export_enabled", "notify_enabled", "economics_enabled"):  # added later
             if column not in user_columns:
                 self.run(f"ALTER TABLE users ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0")
         # battery_serials was added later; seed it from the BMS serials known so far.

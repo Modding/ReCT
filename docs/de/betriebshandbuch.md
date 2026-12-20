@@ -222,6 +222,35 @@ jeder Nutzer höchstens 10 pro 10 Minuten. Die Datei entsteht als temporäre Dat
 `/tmp` im Container und wird dann gestreamt; ein Komplettexport einer Anlage für ein Jahr
 hat wenige MB.
 
+**Benachrichtigungen.** Dieselben drei Modi: aus (Standard), alle Nutzer oder nur Nutzer, die
+du mit „Benachrichtigungen freigeben“ / „Benachrichtigungen entziehen“ freischaltest.
+Push-Nachrichten brauchen keine Einrichtung: ReCT erzeugt seinen Schlüssel (VAPID) beim ersten
+Start und speichert ihn in der Datenbank; ein neuer Schlüssel würde alle Geräte abmelden. Setz
+`PUSH_CONTACT` in `.env` auf eine Adresse, unter der dich Push-Dienste erreichen,
+`mailto:du@example.org` oder `https://example.org` (ohne Pfad). In derselben Karte stellst du den
+ntfy-Server ein (nur https, z. B. `https://ntfy.sh` oder ein eigener); leer schaltet ntfy ab.
+ReCT schickt Anfragen nur an die Push-Dienste von Google, Mozilla, Apple und Microsoft und an
+diesen ntfy-Server.
+
+**Wirtschaftlichkeit.** Dieselben drei Modi, „Wirtschaftlichkeit freigeben“ / „entziehen“.
+Nutzer mit Zugriff tragen die Preise der Anlagen ein, die sie sehen. Für dynamische Tarife mit
+Börsenpreisen holt ReCT alle 3 Stunden Day-Ahead-Preise von `api.awattar.de` /
+`api.awattar.at`, nur für verwendete Quellen, bis zu ein Jahr zurück. Nach außen geht nur die
+Preisanfrage, keine Daten einer Anlage.
+
+**Branding.** Ein Branding für die ganze Instanz: Name (Titel, Anmeldeseite, App-Name),
+Fußzeile, Akzentfarbe sowie Hintergrund-, Karten- und Textfarbe für hellen und dunklen Modus.
+ReCT lehnt schwer lesbare Farben ab (Kontrast nach WCAG). Aus dem Logo (PNG, JPEG oder WebP,
+mindestens 128 Pixel, am besten quadratisch und ab 512 Pixel) entstehen App-Icons, Favicon und
+das Logo der Anmeldeseite; ReCT kodiert jede Datei neu, ohne Metadaten, und legt sie in
+`/data/brand` ab. SVG nimmt ReCT nicht an, weil es Skripte enthalten kann. Installierte Apps
+zeigen neuen Namen oder neues Icon oft erst nach Neuinstallation. Der Link zum Quellcode und der
+Hinweis, dass ReCT nicht mit RCT Power verbunden ist, bleiben immer sichtbar (AGPL-3.0).
+Verwende Name, Logo oder Farben von RCT Power oder anderen Firmen nicht ohne Erlaubnis.
+
+<img src="../images/de/admin-brand.png" width="600" alt="Branding">
+<img src="../images/de/branded.png" width="300" alt="Beispiel einer Instanz mit Branding">
+
 **Impressum und Datenschutz.** Für eine Instanz, die andere nutzen, sind in Deutschland meist
 beide nötig. Trag einen Link zu einer externen Seite ein oder den Text als HTML; ReCT liefert
 ihn dann unter `/legal/imprint` und `/legal/privacy` aus. Ein Link hat Vorrang vor HTML;

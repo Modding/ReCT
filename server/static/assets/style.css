@@ -259,7 +259,7 @@ label.check { display: flex; align-items: center; gap: 8px; color: var(--text); 
 .soc { font: 700 10px system-ui, sans-serif; fill: var(--text); text-anchor: middle; }
 .node-value { font: 700 15px system-ui, sans-serif; fill: var(--accent-strong); text-anchor: middle; }
 .node-unit { font: 10px system-ui, sans-serif; fill: var(--muted); text-anchor: middle; }
-.brand-mark { font: 800 13px system-ui, sans-serif; fill: var(--accent); text-anchor: middle; letter-spacing: 0.06em; }
+.brand-mark { font-weight: 800; font-family: system-ui, sans-serif; fill: var(--accent); text-anchor: middle; letter-spacing: 0.06em; }
 
 .status { width: 100%; border-collapse: collapse; margin-top: 4px; }
 .status td { padding: 7px 2px; border-top: 1px solid var(--line); font-size: 13px; text-transform: uppercase; letter-spacing: 0.03em; }
@@ -353,3 +353,15 @@ legend { font-size: 13px; color: var(--muted); margin-bottom: 4px; }
 pre.code { overflow-x: auto; white-space: pre; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin: 8px 0 0; }
 .admin-keys { margin-top: 6px; }
 .admin-keys summary { cursor: pointer; font-size: 13px; color: var(--muted); }
+
+.sub-form {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.brand-preview { width: 72px; height: 72px; border-radius: 16px; display: block; margin: 8px 0; background: var(--bg); }
+.brand-footer { font-weight: 500; }
+.nowrap { white-space: nowrap; }
+.eco-modes { justify-content: center; margin: 0 0 12px; }
+.eco-modes .chip { cursor: pointer; padding: 6px 16px; font-size: 14px; color: inherit; }
+.chip.active { background: var(--accent); border-color: var(--accent); color: #fff; }

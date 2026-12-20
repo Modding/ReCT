@@ -215,6 +215,34 @@ builds at most two exports at once, each user at most 10 per 10 minutes. The fil
 a temporary file under `/tmp` in the container, then streamed; a complete export of one
 system for a year takes a few MB.
 
+**Notifications.** Same three modes: off (default), all users, or only users you enable with
+"Allow notifications" / "Revoke notifications". Push messages need no setup: ReCT creates
+its key (VAPID) on first start and keeps it in the database; a new key would sign out every
+device. Set `PUSH_CONTACT` in `.env` to an address push services can reach you at,
+`mailto:you@example.org` or `https://example.org` (no path). In the same card, the ntfy
+server (https only, e.g. `https://ntfy.sh` or your own) lets users get messages there too;
+empty turns ntfy off. ReCT sends requests only to the push services of Google, Mozilla, Apple
+and Microsoft and to this ntfy server.
+
+**Economics.** Same three modes, "Allow economics" / "Revoke economics". Users with access
+enter the prices of the systems they see. For dynamic tariffs with exchange prices ReCT
+fetches day-ahead prices from `api.awattar.de` / `api.awattar.at` every 3 hours, only for
+sources in use, up to one year back. Only the price request leaves the server, no data of a
+system.
+
+**Branding.** One branding for the whole instance: name (title, login page, app name), footer
+text, accent colour and the background, card and text colours for light and dark mode. ReCT
+refuses colours that are hard to read (WCAG contrast). The logo (PNG, JPEG or WebP, at least
+128 pixels, ideally square and 512 pixels or more) becomes the app icons, the favicon and the
+logo on the login page; ReCT encodes every file anew, without metadata, and stores them in
+`/data/brand`. SVG is not accepted because it can contain scripts. Installed apps often show a
+new name or icon only after reinstalling. The link to the source code and the note that ReCT
+is not affiliated with RCT Power always stay visible (AGPL-3.0). Do not use the name, logo or
+colours of RCT Power or other companies without permission.
+
+<img src="../images/en/admin-brand.png" width="600" alt="Branding">
+<img src="../images/en/branded.png" width="300" alt="Example of a branded instance">
+
 **Legal notice and privacy policy.** For an instance used by others, German law usually
 requires both. Enter a link to an external page, or the text as HTML; ReCT then serves it at
 `/legal/imprint` and `/legal/privacy`. A link wins over HTML; both empty hides the entry. The

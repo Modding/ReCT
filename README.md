@@ -156,6 +156,19 @@ selection of systems, any period, 5-minute values, days or months, as CSV, JSON,
 turns it on under "Administration" → "Data export": off (default), all users, or only users
 the admin enables. Details: [user guide](docs/en/user-guide.md#data-export).
 
+## Notifications, economics and branding
+
+- **Notifications:** push messages to the installed app or browser, optionally via ntfy, when
+  a system goes offline, reports a fault or the battery drops below a threshold. No e-mail.
+- **Economics:** savings, feed-in revenue, self-sufficiency and self-consumption per month and
+  year, with fixed prices, time-of-use tariffs, uploaded CSV prices or day-ahead exchange
+  prices from aWATTar.
+- **Branding:** name, colours, logo and footer of an instance; the source link and the
+  disclaimer always stay.
+
+Notifications and economics have the same three modes as the API (off by default). Details:
+[user guide](docs/en/user-guide.md#notifications), [operator guide](docs/en/operator-guide.md#administration).
+
 ## Legal notice and privacy policy
 
 Running an instance for other people usually requires a legal notice (Impressum) and a

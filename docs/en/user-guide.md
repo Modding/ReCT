@@ -23,7 +23,9 @@ All screenshots show a demo system with invented values.
 8. [Share a system](#share-a-system)
 9. [API keys](#api-keys)
 10. [Data export](#data-export)
-11. [Questions and problems](#questions-and-problems)
+11. [Notifications](#notifications)
+12. [Economics](#economics)
+13. [Questions and problems](#questions-and-problems)
 
 ## Sign in
 
@@ -270,6 +272,77 @@ local time; in CSV and JSON with the UTC offset, e.g. `2026-12-18T14:05:00+01:00
 
 5-minute values are kept for one year by default, day values for good. Export regularly if
 you want to keep the detailed values. At most 10 exports per 10 minutes.
+
+## Notifications
+
+<img src="../images/en/notify.png" width="300" alt="Notifications">
+
+Under "Notifications" in the menu ReCT tells you when something is wrong with your systems.
+The menu item only appears if the operator allows notifications for your account. There is
+no e-mail; messages arrive as push notifications in the browser or the installed app, and
+optionally via [ntfy](https://ntfy.sh).
+
+1. **This device:** "Turn on for this device" asks for permission and registers the browser.
+   Do this on every phone or computer that should get messages. On iPhone and iPad this only
+   works in the installed app (iOS 16.4 or later), not in Safari itself.
+2. **Notify me when …**
+   - *the system sends no data for* 15 minutes to 6 hours; one more message when it is back,
+   - *the inverter reports a new fault*; one more message when all faults are cleared,
+   - *the battery drops below* 5 to 30 %; the next message only after it was 5 % above again.
+3. **ntfy topic (optional):** messages also go to this topic on the ntfy server the operator
+   set. Install the ntfy app and subscribe to the same topic. Anyone who knows the topic can
+   read along, so choose a long random name.
+4. **Test:** sends a test message to all your devices and your ntfy topic.
+
+The rules apply to all systems you see, also shared ones. ReCT checks once a minute.
+
+## Economics
+
+<img src="../images/en/economics.png" width="300" alt="Economics">
+
+Under "Economics" in the menu ReCT turns the energy of the selected system into money. The
+menu item only appears if the operator allows it for your account.
+
+**Figures** for a month or a year (buttons "Month" and "Year", arrows to change):
+
+| Figure | Calculation |
+|--------|-------------|
+| Savings | self-consumed energy (consumption − grid purchase) × purchase price |
+| Feed-in revenue | feed-in × feed-in price |
+| Total benefit | savings + feed-in revenue |
+| Grid costs | grid purchase × purchase price |
+| Self-sufficiency | share of consumption not bought from the grid |
+| Self-consumption | share of generation used on site (house or battery) |
+
+Below it the same period one year earlier, and a table per day or month (energy in kWh).
+ReCT calculates every 5 minutes with the price valid at that moment. Days whose 5-minute
+values were already deleted (older than one year by default) use the day totals and the
+mean price of the day; they are marked with *.
+
+**Electricity prices** belong to the system: everyone who sees it sees the same prices and can
+change them. Add one price for grid purchase and one for feed-in, each valid from a day until
+the next price of the same kind. When your tariff changes, add a new price with the new date
+instead of changing the old one; past months keep their old price.
+
+| Type | Use |
+|------|-----|
+| Fixed price | One price in ct/kWh, e.g. 34.90. |
+| Time-of-use tariff | Up to three time windows with their own price, e.g. 22:00–06:00 at 27.50; the other price applies outside. Windows may run past midnight. |
+| Dynamic tariff, exchange price | Day-ahead price for Germany or Austria from aWATTar, plus your supplier's surcharge and VAT: (price + surcharge) × (1 + VAT). ReCT fetches the prices itself, up to one year back. |
+| Dynamic tariff, uploaded CSV | Your own prices per hour or quarter hour, e.g. from your supplier's bill. |
+
+CSV for uploaded prices: one line per interval, time and price in ct/kWh, separated by a
+semicolon (decimal comma allowed) or a comma (decimal point). A header line is skipped.
+
+```
+time;price
+2026-12-01T00:00;31,25
+2026-12-01T01:00;29,80
+```
+
+Times without an offset are local time. Each price applies until the next line. A new upload
+replaces the prices in its time span. Without a price for a moment ReCT shows no amount
+rather than a wrong one.
 
 ## Questions and problems
 

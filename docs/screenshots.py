@@ -38,7 +38,7 @@ from rctclient.registry import REGISTRY  # noqa: E402
 from rctclient.types import Command  # noqa: E402
 from rctclient.utils import encode_value  # noqa: E402
 
-from rect import apikeys, auth, config  # noqa: E402
+from rect import apikeys, auth, brand, config, economics  # noqa: E402
 from rect.__main__ import bootstrap_admin  # noqa: E402
 from rect.db import Database  # noqa: E402
 from rect.ingest import Connection  # noqa: E402
@@ -198,6 +198,15 @@ async def start_server() -> tuple[str, int]:
     hub.get(MASTER_SN).name = "Demo"
     db.set_setting("api.mode", "all")
     db.set_setting("export.mode", "all")
+    db.set_setting("notify.mode", "all")
+    db.set_setting("economics.mode", "all")
+    db.set_setting("notify.ntfy_url", "https://ntfy.example.org")
+    year_start = date(datetime.now(config.TZ).year, 1, 1)
+    economics.save_tariff(db, MASTER_SN, economics.check_tariff(
+        {"direction": "import", "valid_from": year_start.isoformat(), "kind": "tou", "price": 34.9,
+         "windows": [{"from": "22:00", "to": "06:00", "price": 27.5}]}))
+    economics.save_tariff(db, MASTER_SN, economics.check_tariff(
+        {"direction": "export", "valid_from": year_start.isoformat(), "kind": "fixed", "price": 8.1}))
     user_id = db.one("SELECT id FROM users WHERE username = ?", USER)["id"]
     apikeys.create(db, user_id, "Home Assistant", None, True, False)
     return f"http://127.0.0.1:{web_port}", ingest_port
@@ -274,6 +283,10 @@ async def capture(browser, base: str, lang: str) -> None:
     await shoot(page, out / "keys-created.png", full_page=False)
     await view(page, "export", 'form[data-form="export"]')
     await shoot(page, out / "export.png")
+    await view(page, "notify", 'form[data-form="notify"]')
+    await shoot(page, out / "notify.png")
+    await view(page, "economics", 'form[data-form="tariff"]')
+    await shoot(page, out / "economics.png")
     await context.close()
 
     # desktop live view
@@ -288,7 +301,19 @@ async def capture(browser, base: str, lang: str) -> None:
     await login(page, "admin", "demo-admin-1")
     await view(page, "admin", 'form[data-form="admin-access"]')
     await shoot(page, out / "admin.png")
+    card = page.locator('section:has(form[data-form="admin-brand"])')
+    await card.screenshot(path=str(out / "admin-brand.png"))
+    print("saved", (out / "admin-brand.png").relative_to(ROOT))
     await context.close()
+
+    # what a branded instance looks like (example name and colour, reset afterwards)
+    brand.save(DB, "Sonnenhof Energie", "Support: 0800 000000", {"accent": "#b45309"})
+    context, page = await new_page(browser, base, lang, MOBILE)
+    await login(page, USER, USER_PASSWORD)
+    await page.wait_for_selector("svg.flow")
+    await shoot(page, out / "branded.png", full_page=False)
+    await context.close()
+    brand.save(DB, brand.DEFAULT_NAME, "", {})
 
 
 async def main(chrome: bool) -> None:

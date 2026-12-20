@@ -5,10 +5,12 @@ const VERSION = document.querySelector('meta[name="rect-version"]')?.content || 
 const SOURCE_URL = "https://github.com/Modding/ReCT";
 const OFFLINE_S = 600;
 const LIVE_VIEWS = ["live", "history", "details"];
+// Features the admin switches per instance or per user (see rect/access.py).
+const FEATURES = ["api", "export", "notify", "economics"];
 
 const app = document.getElementById("app");
 const state = {
-  config: { allow_registration: false },
+  config: { allow_registration: false, brand: { name: "ReCT", footer: "", rev: "0", custom: false } },
   me: null,
   sn: null,
   view: "live",
@@ -19,6 +21,7 @@ const state = {
   day: localDate(new Date()),
   month: localDate(new Date()).slice(0, 7),
   detailsFilter: "",
+  eco: { mode: "month", period: localDate(new Date()).slice(0, 7) },
   lang: "en",
   loginMode: "login",
 };
@@ -93,7 +96,26 @@ function footerTools() {
     .filter((kind) => legal[kind])
     .map((kind) => `<a href="${esc(legal[kind])}" target="_blank" rel="noopener">${t(`legal.${kind}`)}</a>`)
     .join("");
-  return `<span class="footer-tools">${links}${languageSelect()}<a class="version" href="${SOURCE_URL}" target="_blank" rel="noopener">ReCT ${esc(VERSION)}</a></span>`;
+  const b = brand();
+  // The source link always stays (AGPL-3.0), with or without branding.
+  const source = `<a class="version" href="${SOURCE_URL}" target="_blank" rel="noopener">${b.custom ? `${esc(t("app.powered_by"))} ` : ""}ReCT ${esc(VERSION)}</a>`;
+  const footer = b.footer ? `<span class="brand-footer">${esc(b.footer)}</span>` : "";
+  return `<span class="footer-tools">${footer}${links}${languageSelect()}${source}</span>`;
+}
+
+function brand() {
+  return state.config.brand || { name: "ReCT", footer: "", rev: "0", custom: false };
+}
+
+// Long instance names shrink so they stay between the PV and grid nodes. A presentation
+// attribute, not a style attribute: the CSP blocks inline styles.
+function brandMarkSize() {
+  const length = brand().name.length;
+  return length > 8 ? Math.max(6, Math.round((13 * 8) / length)) : 13;
+}
+
+function logoUrl() {
+  return `/brand/logo?v=${encodeURIComponent(brand().rev)}`;
 }
 
 function faultText(fault) {
@@ -288,8 +310,8 @@ function renderLogin(mode = "login") {
   app.innerHTML = `
     <div class="login">
       <section class="card login-card">
-        <img src="/assets/icons/icon.svg" alt="" class="login-logo">
-        <h1>ReCT</h1>
+        <img src="${logoUrl()}" alt="" class="login-logo">
+        <h1>${esc(brand().name)}</h1>
         <p class="muted">${t("app.tagline")}</p>
         <form data-form="${mode}">
           <label>${t("login.username")}<input name="username" autocomplete="username" required></label>
@@ -317,13 +339,13 @@ function render() {
       ? `<select class="inv-select" data-change="select-inverter" aria-label="${esc(t("status.plant"))}">${inverters
           .map((i) => `<option value="${esc(i.sn)}"${i.sn === state.sn ? " selected" : ""}>${esc(i.name || i.sn)}</option>`)
           .join("")}</select>`
-      : esc(current ? current.name || current.sn : "ReCT");
+      : esc(current ? current.name || current.sn : brand().name);
   const tab = (view, label) =>
     `<button class="tab${state.view === view ? " active" : ""}" data-action="view" data-view="${view}">${label}</button>`;
   const item = (view, label) => `<button class="menu-item" data-action="view" data-view="${view}">${label}</button>`;
   app.innerHTML = `
     <header class="bar">
-      <img src="/assets/icons/icon.svg" class="bar-logo" alt="">
+      <img src="${logoUrl()}" class="bar-logo" alt="">
       <div class="bar-title">${title}</div>
       <button class="icon-btn" data-action="menu" aria-label="${esc(t("common.menu"))}" aria-expanded="${state.menuOpen}">${ICON_MENU}</button>
     </header>
@@ -335,6 +357,8 @@ function render() {
           ${item("password", t("menu.password"))}
           ${state.me.api || state.me.api_keys ? item("keys", t("menu.keys")) : ""}
           ${state.me.export ? item("export", t("menu.export")) : ""}
+          ${state.me.notify ? item("notify", t("menu.notify")) : ""}
+          ${state.me.economics && state.sn ? item("economics", t("menu.economics")) : ""}
           ${state.me.is_admin ? item("admin", t("menu.admin")) : ""}
           <button class="menu-item" data-action="logout">${t("menu.logout", { name: esc(state.me.username) })}</button>
         </nav>`
@@ -357,6 +381,8 @@ function renderView() {
     password: renderPassword,
     keys: renderKeys,
     export: renderExport,
+    notify: renderNotify,
+    economics: renderEconomics,
     admin: renderAdmin,
   };
   if (!state.sn && LIVE_VIEWS.includes(state.view)) return renderEmpty();
@@ -462,7 +488,7 @@ function flowSvg(s) {
       <circle cx="${C}" cy="${C}" r="${R}" class="ring"/>
       ${spokes}
       ${flows}
-      <text x="${C}" y="${C - 58}" class="brand-mark">ReCT</text>
+      <text x="${C}" y="${C - 58}" class="brand-mark" font-size="${brandMarkSize()}">${esc(brand().name)}</text>
       ${node("pv", p.pv)}
       ${node("grid", p.grid)}
       ${s.has_ext ? node("ext", p.ext) : ""}
@@ -977,20 +1003,265 @@ async function runExport(params, button) {
   }
 }
 
+// ---------------------------------------------------------------- notifications
+
+// Why push may not work here: "ok", "ios" (iPhone/iPad, only in the installed app),
+// "denied" (blocked in the browser settings) or "unsupported".
+function pushSupport() {
+  if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) {
+    const ios = /iphone|ipad|ipod/i.test(navigator.userAgent);
+    const installed = window.matchMedia("(display-mode: standalone)").matches || navigator.standalone;
+    return ios && !installed ? "ios" : "unsupported";
+  }
+  return Notification.permission === "denied" ? "denied" : "ok";
+}
+
+// The active service worker registration. navigator.serviceWorker.ready never settles when
+// registration failed (private windows, blocked workers), so wait at most a few seconds.
+async function workerRegistration() {
+  const timeout = new Promise((_, reject) => setTimeout(() => reject(new Error(t("notify.no_worker"))), 5000));
+  return Promise.race([navigator.serviceWorker.ready, timeout]);
+}
+
+async function currentSubscription() {
+  const reg = await navigator.serviceWorker.getRegistration();
+  return reg ? reg.pushManager.getSubscription() : null;
+}
+
+function base64UrlBytes(text) {
+  const base64 = (text + "=".repeat((4 - (text.length % 4)) % 4)).replace(/-/g, "+").replace(/_/g, "/");
+  return Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+}
+
+async function renderNotify() {
+  if (!state.me.notify) return setView("live");
+  content().innerHTML = `<section class="card muted center">${t("common.loading")}</section>`;
+  const res = await api("/api/notify");
+  const support = pushSupport();
+  const sub = support === "ok" ? await currentSubscription().catch(() => null) : null;
+  if (state.view !== "notify") return;
+  state.vapid = res.vapid_public;
+  const p = res.prefs;
+  const options = (values, current, label) =>
+    values.map((v) => `<option value="${v}"${v === current ? " selected" : ""}>${v ? label(v) : t("notify.off")}</option>`).join("");
+  content().innerHTML = `
+    <section class="card">
+      <h2>${t("notify.device_title")}</h2>
+      <p class="muted">${t("notify.device_intro")}</p>
+      ${support === "ok"
+        ? `<p>${t(sub ? "notify.device_on" : "notify.device_off")}</p>
+           <button class="btn${sub ? "" : " primary"}" data-action="${sub ? "push-off" : "push-on"}">${t(sub ? "notify.disable" : "notify.enable")}</button>`
+        : `<p class="muted">${t(`notify.support_${support}`)}</p>`}
+      <p class="muted hint">${t("notify.devices", { n: res.devices })}</p>
+    </section>
+    <section class="card">
+      <h2>${t("notify.rules_title")}</h2>
+      <form data-form="notify">
+        <label>${t("notify.offline")}<select name="offline_min">${options(res.offline_choices, p.offline_min, (n) => t("notify.minutes", { n }))}</select></label>
+        <label class="check"><input name="faults" type="checkbox"${p.faults ? " checked" : ""}> ${t("notify.faults")}</label>
+        <label>${t("notify.soc")}<select name="soc_below">${options(res.soc_choices, p.soc_below, (n) => t("notify.percent", { n }))}</select></label>
+        ${res.ntfy_server
+          ? `<label>${t("notify.ntfy_topic")}<input name="ntfy_topic" value="${esc(p.ntfy_topic)}" maxlength="64" pattern="[A-Za-z0-9_\-]{1,64}" autocomplete="off" placeholder="${esc(t("notify.ntfy_placeholder"))}"></label>
+             <p class="muted hint">${t("notify.ntfy_hint", { server: esc(res.ntfy_server) })}</p>`
+          : ""}
+        <button class="btn primary" type="submit">${t("notify.save")}</button>
+      </form>
+    </section>
+    <section class="card">
+      <h2>${t("notify.test_card")}</h2>
+      <p class="muted">${t("notify.test_intro")}</p>
+      <button class="btn" data-action="notify-test">${t("notify.test")}</button>
+    </section>`;
+}
+
+// ---------------------------------------------------------------- economics
+
+function euro(value) {
+  if (value == null) return "–";
+  return new Intl.NumberFormat(t("locale"), { style: "currency", currency: "EUR" }).format(value);
+}
+
+const share = (ratio) => (ratio == null ? "–" : `${F0.format(ratio * 100)} %`);
+
+// Moves the economics period one month or year back or forward.
+function ecoStep(step) {
+  const { mode, period } = state.eco;
+  if (mode === "year") {
+    state.eco.period = String(Number(period.slice(0, 4)) + step);
+  } else {
+    const [y, m] = period.split("-").map(Number);
+    state.eco.period = localDate(new Date(y, m - 1 + step, 1)).slice(0, 7);
+  }
+}
+
+function ecoLabel() {
+  const { mode, period } = state.eco;
+  if (mode === "year") return period;
+  const [y, m] = period.split("-").map(Number);
+  return new Intl.DateTimeFormat(t("locale"), { month: "long", year: "numeric" }).format(new Date(y, m - 1, 1));
+}
+
+function ecoRowLabel(key) {
+  const parts = key.split("-").map(Number);
+  const options = parts.length === 3 ? { day: "2-digit", weekday: "short" } : { month: "short" };
+  return new Intl.DateTimeFormat(t("locale"), options).format(new Date(parts[0], parts[1] - 1, parts[2] || 1));
+}
+
+function tariffText(tariff) {
+  const ct = (v) => `${F2.format(v)} ct/kWh`;
+  if (tariff.kind === "fixed") return ct(tariff.price);
+  if (tariff.kind === "tou") {
+    const windows = tariff.windows.map((w) => `${w.from}–${w.to}: ${ct(w.price)}`).join(", ");
+    return `${windows}; ${t("economics.tou_else")}: ${ct(tariff.price)}`;
+  }
+  const extras = [tariff.surcharge ? `+ ${ct(tariff.surcharge)}` : "", tariff.vat ? `+ ${F0.format(tariff.vat)} %` : ""].filter(Boolean).join(" ");
+  return `${t(`economics.source_${tariff.source.replace("-", "_")}`)} ${extras}`.trim();
+}
+
+async function renderEconomics() {
+  if (!state.me.economics || !state.sn) return setView("live");
+  content().innerHTML = `<section class="card muted center">${t("common.loading")}</section>`;
+  const sn = encodeURIComponent(state.sn);
+  const [report, prices] = await Promise.all([
+    api(`/api/inverters/${sn}/economics?period=${state.eco.period}`),
+    api(`/api/inverters/${sn}/tariffs`),
+  ]);
+  if (state.view !== "economics") return;
+  const total = report.total;
+  const prev = report.previous;
+  const tile = (label, value) => `<div class="tile"><span class="tile-label">${label}</span><span class="tile-value">${value}</span></div>`;
+  const change = total && prev && total.benefit != null && prev.benefit
+    ? t("economics.previous_change", { value: euro(prev.benefit), change: `${total.benefit >= prev.benefit ? "+" : "−"}${F0.format(Math.abs((total.benefit / prev.benefit - 1) * 100))} %` })
+    : prev && prev.benefit != null ? t("economics.previous", { value: euro(prev.benefit) }) : "";
+  const missingTariffs = !report.tariffs.import || !report.tariffs.export;
+  const today = localDate(new Date());
+  const tariffRows = (direction) =>
+    prices.tariffs
+      .filter((tr) => tr.direction === direction)
+      .map((tr) => `<tr><td>${t("economics.from_date", { date: esc(new Date(`${tr.valid_from}T00:00`).toLocaleDateString(t("locale"))) })}<br><small class="muted">${t(`economics.kind_${tr.kind}`)}</small></td>
+        <td>${esc(tariffText(tr))}</td>
+        <td class="num"><button class="btn small danger" data-action="tariff-delete" data-id="${tr.id}">${t("economics.delete")}</button></td></tr>`)
+      .join("") || `<tr><td class="muted" colspan="3">${t("economics.no_tariff")}</td></tr>`;
+  const csv = prices.csv;
+  const csvRange = csv.count
+    ? t("economics.csv_range", {
+        count: F0.format(csv.count),
+        first: new Date(csv.first * 1000).toLocaleDateString(t("locale")),
+        last: new Date((csv.last - 1) * 1000).toLocaleDateString(t("locale")),
+      })
+    : t("economics.csv_none");
+  content().innerHTML = `
+    <section class="card">
+      <div class="card-head">
+        <button class="icon-btn" data-action="eco-step" data-step="-1" aria-label="${esc(t("economics.prev"))}">‹</button>
+        <strong>${esc(ecoLabel())}</strong>
+        <button class="icon-btn" data-action="eco-step" data-step="1" aria-label="${esc(t("economics.next"))}">›</button>
+      </div>
+      <div class="chips eco-modes">
+        ${["month", "year"]
+          .map((m) => `<button class="chip${state.eco.mode === m ? " active" : ""}" data-action="eco-mode" data-mode="${m}">${t(`economics.mode_${m}`)}</button>`)
+          .join("")}
+      </div>
+      ${total
+        ? `<div class="tiles">
+            ${tile(t("economics.benefit"), euro(total.benefit))}
+            ${tile(t("economics.savings"), euro(total.savings))}
+            ${tile(t("economics.revenue"), euro(total.revenue))}
+            ${tile(t("economics.cost"), euro(total.cost))}
+            ${tile(t("economics.autarky"), share(total.autarky))}
+            ${tile(t("economics.self_consumption"), share(total.self_consumption))}
+          </div>
+          ${change ? `<p class="muted hint">${change}</p>` : ""}
+          ${total.estimated ? `<p class="muted hint">${t("economics.estimated")}</p>` : ""}`
+        : `<p class="muted">${t("economics.no_data")}</p>`}
+      ${missingTariffs ? `<p class="muted hint">${t("economics.missing_tariffs")}</p>` : ""}
+      <p class="muted hint">${t("economics.explain")}</p>
+    </section>
+    ${report.rows.length
+      ? `<section class="card">
+          <table class="list">
+            <tr><th></th><th>${t("economics.col_generation")}</th><th>${t("economics.col_house")}</th><th>${t("economics.col_import")}</th><th>${t("economics.col_export")}</th><th>${t("economics.col_benefit")}</th></tr>
+            ${report.rows
+              .map((r) => `<tr><td class="nowrap">${esc(ecoRowLabel(r.key))}${r.estimated ? " *" : ""}</td>
+                <td class="num">${kwh(r.generation_wh)}</td><td class="num">${kwh(r.house_wh)}</td>
+                <td class="num">${kwh(r.import_wh)}</td><td class="num">${kwh(r.export_wh)}</td>
+                <td class="num">${euro(r.benefit)}</td></tr>`)
+              .join("")}
+          </table>
+          <p class="muted hint">${t("economics.table_unit")}</p>
+        </section>`
+      : ""}
+    <section class="card">
+      <h2>${t("economics.tariffs_title")}</h2>
+      <h3>${t("economics.direction_import")}</h3>
+      <table class="list">${tariffRows("import")}</table>
+      <h3>${t("economics.direction_export")}</h3>
+      <table class="list">${tariffRows("export")}</table>
+    </section>
+    <section class="card">
+      <h2>${t("economics.add_title")}</h2>
+      <form data-form="tariff">
+        <label>${t("economics.direction")}<select name="direction">
+          ${["import", "export"].map((d) => `<option value="${d}">${t(`economics.direction_${d}`)}</option>`).join("")}
+        </select></label>
+        <label>${t("economics.valid_from")}<input name="valid_from" type="date" value="${today}" required></label>
+        <label>${t("economics.kind")}<select name="kind" data-change="tariff-kind">
+          ${["fixed", "tou", "dynamic"].map((k) => `<option value="${k}">${t(`economics.kind_${k}`)}</option>`).join("")}
+        </select></label>
+        <label data-kind="fixed tou"><span data-kind="fixed">${t("economics.price")}</span><span data-kind="tou" hidden>${t("economics.price_else")}</span>
+          <input name="price" type="number" step="0.01" min="0" max="1000" inputmode="decimal"></label>
+        <fieldset data-kind="tou" hidden>
+          <legend>${t("economics.windows")}</legend>
+          ${[0, 1, 2]
+            .map((i) => `<div class="row dates">
+              <label>${t("economics.window_from")}<input name="w${i}_from" type="time"></label>
+              <label>${t("economics.window_to")}<input name="w${i}_to" type="time"></label>
+              <label>${t("economics.window_price")}<input name="w${i}_price" type="number" step="0.01" min="0" max="1000" inputmode="decimal"></label>
+            </div>`)
+            .join("")}
+          <p class="muted hint">${t("economics.windows_hint")}</p>
+        </fieldset>
+        <div data-kind="dynamic" hidden>
+          <label>${t("economics.source")}<select name="source">
+            ${prices.sources.map((s) => `<option value="${s}">${t(`economics.source_${s.replace("-", "_")}`)}</option>`).join("")}
+          </select></label>
+          <div class="row dates">
+            <label>${t("economics.surcharge")}<input name="surcharge" type="number" step="0.01" value="0" inputmode="decimal"></label>
+            <label>${t("economics.vat")}<input name="vat" type="number" step="0.1" min="0" max="100" value="0" inputmode="decimal"></label>
+          </div>
+          <p class="muted hint">${t("economics.dynamic_hint")}</p>
+        </div>
+        <button class="btn primary" type="submit">${t("economics.add")}</button>
+      </form>
+    </section>
+    <section class="card">
+      <h2>${t("economics.csv_title")}</h2>
+      <p class="muted">${t("economics.csv_intro")}</p>
+      <pre class="mono code">2026-12-01T00:00;31,25
+2026-12-01T01:00;29,80</pre>
+      <p class="muted hint">${csvRange}</p>
+      <div class="row">
+        <label class="btn">${t("economics.csv_upload")}<input type="file" accept=".csv,text/csv,text/plain" data-change="prices-file" hidden></label>
+        ${csv.count ? `<button class="btn danger" data-action="prices-delete">${t("economics.csv_delete")}</button>` : ""}
+      </div>
+    </section>`;
+}
+
 async function refreshKeysCount() {
   state.me = await api("/api/me");
 }
 
 async function renderAdmin() {
   content().innerHTML = `<section class="card muted center">${t("common.loading")}</section>`;
-  const [users, inverters, legal, apiSettings, exportSettings] = await Promise.all([
+  const [users, inverters, legal, ntfy, brandSettings, ...featureSettings] = await Promise.all([
     api("/api/admin/users"),
     api("/api/admin/inverters"),
     api("/api/admin/legal"),
-    api("/api/admin/api"),
-    api("/api/admin/export"),
+    api("/api/admin/ntfy"),
+    api("/api/admin/brand"),
+    ...FEATURES.map((f) => api(`/api/admin/${f}`)),
   ]);
-  const modes = { api: apiSettings.mode, export: exportSettings.mode };
+  const modes = Object.fromEntries(FEATURES.map((f, i) => [f, featureSettings[i].mode]));
   // Badge and grant button of a feature the admin enables per user ("selected").
   const badge = (u, feature) =>
     modes[feature] === "selected" && u[`${feature}_enabled`] ? ` <span class="badge ok">${t(`admin.${feature}_badge`)}</span>` : "";
@@ -998,7 +1269,7 @@ async function renderAdmin() {
     modes[feature] === "selected"
       ? `<button class="btn small" data-action="admin-access" data-feature="${feature}" data-user="${u.id}" data-enabled="${u[`${feature}_enabled`] ? 0 : 1}">${t(u[`${feature}_enabled`] ? `admin.${feature}_revoke` : `admin.${feature}_grant`)}</button>`
       : "";
-  const accessCard = (feature) => `
+  const accessCard = (feature, extra = "") => `
     <section class="card">
       <h2>${t(`admin.${feature}_title`)}</h2>
       <p class="muted hint">${t(`admin.${feature}_help`)}</p>
@@ -1009,7 +1280,14 @@ async function renderAdmin() {
           .join("")}</select></label>
         <button class="btn primary" type="submit">${t("admin.access_save")}</button>
       </form>
+      ${extra}
     </section>`;
+  const ntfyForm = `
+    <form data-form="admin-ntfy" class="sub-form">
+      <label>${t("admin.ntfy_url")}<input name="url" type="url" value="${esc(ntfy.url)}" placeholder="https://ntfy.sh"></label>
+      <p class="muted hint">${t("admin.ntfy_help")}</p>
+      <button class="btn" type="submit">${t("admin.ntfy_save")}</button>
+    </form>`;
   if (state.view !== "admin") return;
   const label = (sn) => {
     const inv = inverters.find((i) => i.sn === sn);
@@ -1024,7 +1302,7 @@ async function renderAdmin() {
         .map(
           (u) => `
         <div class="admin-user">
-          <div class="row"><strong>${esc(u.username)}</strong>${u.is_admin ? ` <span class="badge idle">${t("admin.admin_badge")}</span>` : ""}${badge(u, "api")}${badge(u, "export")}</div>
+          <div class="row"><strong>${esc(u.username)}</strong>${u.is_admin ? ` <span class="badge idle">${t("admin.admin_badge")}</span>` : ""}${FEATURES.map((f) => badge(u, f)).join("")}</div>
           <div class="chips">${
             u.inverters
               .map((sn) => `<span class="chip">${esc(label(sn))}<button class="chip-x" data-action="admin-unlink" data-user="${u.id}" data-sn="${esc(sn)}" aria-label="${esc(t("admin.remove_link"))}">×</button></span>`)
@@ -1036,7 +1314,7 @@ async function renderAdmin() {
             : ""}
           <div class="row">
             <button class="btn small" data-action="admin-reset" data-user="${u.id}" data-name="${esc(u.username)}">${t("admin.reset")}</button>
-            ${grant(u, "api")}${grant(u, "export")}
+            ${FEATURES.map((f) => grant(u, f)).join("")}
             ${u.id !== state.me.id ? `<button class="btn small danger" data-action="admin-delete" data-user="${u.id}" data-name="${esc(u.username)}">${t("admin.delete")}</button>` : ""}
           </div>
           ${u.api_keys.length
@@ -1073,6 +1351,9 @@ async function renderAdmin() {
     </section>
     ${accessCard("api")}
     ${accessCard("export")}
+    ${accessCard("notify", ntfyForm)}
+    ${accessCard("economics")}
+    ${brandCard(brandSettings)}
     <section class="card">
       <h2>${t("legal.title")}</h2>
       <p class="muted hint">${t("legal.help")}</p>
@@ -1087,6 +1368,42 @@ async function renderAdmin() {
           .join("")}
         <button class="btn primary" type="submit">${t("legal.save")}</button>
       </form>
+    </section>`;
+}
+
+function brandCard(s) {
+  const colors = s.colors || {};
+  const colorInput = (name, value, placeholder) =>
+    `<input name="${name}" value="${esc(value || "")}" placeholder="${esc(placeholder)}" pattern="#[0-9a-fA-F]{6}" maxlength="7" autocomplete="off" class="mono">`;
+  const modeFields = (mode) => `
+    <h3>${t(`brand.mode_${mode}`)}</h3>
+    <div class="row dates">
+      ${["bg", "card", "text"]
+        .map((key) => `<label>${t(`brand.color_${key}`)}${colorInput(`${mode}_${key}`, (colors[mode] || {})[key], s.defaults[mode][key])}</label>`)
+        .join("")}
+    </div>`;
+  return `
+    <section class="card">
+      <h2>${t("brand.title")}</h2>
+      <p class="muted hint">${t("brand.help")}</p>
+      <form data-form="admin-brand">
+        <label>${t("brand.name")}<input name="name" maxlength="40" value="${esc(s.name === s.default_name ? "" : s.name)}" placeholder="${esc(s.default_name)}"></label>
+        <label>${t("brand.footer")}<input name="footer" maxlength="200" value="${esc(s.footer)}" placeholder="${esc(t("brand.footer_placeholder"))}"></label>
+        <label>${t("brand.color_accent")}${colorInput("accent", colors.accent, s.defaults.accent)}</label>
+        ${modeFields("light")}
+        ${modeFields("dark")}
+        <p class="muted hint">${t("brand.colors_hint")}</p>
+        <button class="btn primary" type="submit">${t("brand.save")}</button>
+      </form>
+      <div class="sub-form">
+        <h3>${t("brand.logo")}</h3>
+        <img src="${logoUrl()}" alt="" class="brand-preview">
+        <div class="row">
+          <label class="btn">${t("brand.logo_upload")}<input type="file" accept="image/png,image/jpeg,image/webp" data-change="brand-logo" hidden></label>
+          ${s.has_logo ? `<button class="btn danger" data-action="brand-logo-delete">${t("brand.logo_delete")}</button>` : ""}
+        </div>
+        <p class="muted hint">${t("brand.logo_hint")}</p>
+      </div>
     </section>`;
 }
 
@@ -1157,6 +1474,51 @@ const forms = {
       sep: data.sep,
     };
     await runExport(params, form.querySelector("button[type=submit]"));
+  },
+  async notify(data, form) {
+    await api("/api/notify", {
+      method: "POST",
+      body: {
+        offline_min: Number(data.offline_min),
+        faults: form.elements.faults.checked,
+        soc_below: Number(data.soc_below),
+        ntfy_topic: data.ntfy_topic || "",
+        lang: state.lang,
+      },
+    });
+    toast(t("notify.saved"));
+  },
+  async tariff(data) {
+    const number = (v) => (v === "" || v == null ? null : Number(String(v).replace(",", ".")));
+    const body = { direction: data.direction, valid_from: data.valid_from, kind: data.kind };
+    if (data.kind !== "dynamic") body.price = number(data.price);
+    if (data.kind === "tou") {
+      body.windows = [0, 1, 2]
+        .filter((i) => data[`w${i}_from`] && data[`w${i}_to`])
+        .map((i) => ({ from: data[`w${i}_from`], to: data[`w${i}_to`], price: number(data[`w${i}_price`]) }));
+    }
+    if (data.kind === "dynamic") {
+      body.source = data.source;
+      body.surcharge = number(data.surcharge) ?? 0;
+      body.vat = number(data.vat) ?? 0;
+    }
+    await api(`/api/inverters/${encodeURIComponent(state.sn)}/tariffs`, { method: "POST", body });
+    toast(t("economics.saved"));
+    await renderEconomics();
+  },
+  async "admin-brand"(data) {
+    const mode = (m) => ({ bg: data[`${m}_bg`], card: data[`${m}_card`], text: data[`${m}_text`] });
+    const res = await api("/api/admin/brand", {
+      method: "POST",
+      body: { name: data.name, footer: data.footer, colors: { accent: data.accent, light: mode("light"), dark: mode("dark") } },
+    });
+    state.config.brand = res.brand;
+    toast(t("brand.saved"));
+    setTimeout(() => location.reload(), 800); // new title, colours and icons
+  },
+  async "admin-ntfy"(data) {
+    await api("/api/admin/ntfy", { method: "POST", body: { url: data.url } });
+    toast(t("admin.ntfy_saved"));
   },
   async "admin-create"(data, form) {
     await api("/api/admin/users", {
@@ -1253,6 +1615,62 @@ const actions = {
     });
     await refreshAfterAdminChange();
   },
+  async "push-on"() {
+    if ((await Notification.requestPermission()) !== "granted") {
+      toast(t("notify.permission_denied"));
+      return renderNotify();
+    }
+    const reg = await workerRegistration();
+    const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: base64UrlBytes(state.vapid) });
+    await api("/api/notify/subscribe", { method: "POST", body: sub.toJSON() });
+    toast(t("notify.enabled"));
+    await renderNotify();
+  },
+  async "push-off"() {
+    const sub = await currentSubscription();
+    if (sub) {
+      await api("/api/notify/unsubscribe", { method: "POST", body: { endpoint: sub.endpoint } });
+      await sub.unsubscribe();
+    }
+    toast(t("notify.disabled"));
+    await renderNotify();
+  },
+  async "notify-test"(el) {
+    el.disabled = true;
+    try {
+      const res = await api("/api/notify/test", { method: "POST", body: { lang: state.lang } });
+      toast(t("notify.test_sent", { n: res.sent }));
+    } finally {
+      el.disabled = false;
+    }
+  },
+  "eco-mode"(el) {
+    const current = localDate(new Date());
+    const period = state.eco.period;
+    state.eco.mode = el.dataset.mode;
+    if (el.dataset.mode === "year") state.eco.period = period.slice(0, 4);
+    else if (period.length === 4) state.eco.period = period === current.slice(0, 4) ? current.slice(0, 7) : `${period}-12`;
+    renderEconomics().catch((err) => toast(err.message));
+  },
+  "eco-step"(el) {
+    ecoStep(Number(el.dataset.step));
+    renderEconomics().catch((err) => toast(err.message));
+  },
+  async "tariff-delete"(el) {
+    if (!confirm(t("economics.delete_confirm"))) return;
+    await api(`/api/inverters/${encodeURIComponent(state.sn)}/tariffs/${el.dataset.id}`, { method: "DELETE" });
+    await renderEconomics();
+  },
+  async "prices-delete"() {
+    if (!confirm(t("economics.csv_delete_confirm"))) return;
+    await api(`/api/inverters/${encodeURIComponent(state.sn)}/prices`, { method: "DELETE" });
+    await renderEconomics();
+  },
+  async "brand-logo-delete"() {
+    if (!confirm(t("brand.logo_delete_confirm"))) return;
+    await api("/api/admin/brand/logo", { method: "DELETE" });
+    location.reload();
+  },
   async "export-full"(el) {
     const form = document.querySelector('form[data-form="export"]');
     const params = { inverters: "all", resolution: "all", format: form.elements.format.value, sep: form.elements.sep.value };
@@ -1272,7 +1690,7 @@ async function refreshAfterAdminChange() {
     JSON.stringify(me.inverters) !== JSON.stringify(state.me.inverters) ||
     me.api !== state.me.api ||
     me.api_keys !== state.me.api_keys ||
-    me.export !== state.me.export;
+    FEATURES.some((f) => me[f] !== state.me[f]);
   state.me = me;
   if (changed) {
     const sns = me.inverters.map((i) => i.sn);
@@ -1329,6 +1747,19 @@ document.addEventListener("change", (event) => {
     el.form.querySelector("[data-csv]").hidden = el.value !== "csv";
   } else if (el.dataset.change === "key-all") {
     el.form.querySelectorAll('input[name="sn"]').forEach((box) => (box.disabled = el.checked));
+  } else if (el.dataset.change === "tariff-kind") {
+    el.form.querySelectorAll("[data-kind]").forEach((node) => (node.hidden = !node.dataset.kind.split(" ").includes(el.value)));
+  } else if (el.dataset.change === "prices-file" && el.files.length) {
+    const file = el.files[0];
+    el.value = "";
+    file
+      .text()
+      .then((csv) => api(`/api/inverters/${encodeURIComponent(state.sn)}/prices`, { method: "POST", body: { csv } }))
+      .then((res) => {
+        toast(t("economics.csv_done", { n: F0.format(res.rows) }));
+        return renderEconomics();
+      })
+      .catch((err) => toast(err.message));
   } else if (el.dataset.change === "day" && el.value) {
     state.day = el.value;
     renderHistory().catch((err) => toast(err.message));

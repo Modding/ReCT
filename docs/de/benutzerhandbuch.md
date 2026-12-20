@@ -23,7 +23,9 @@ Alle Screenshots zeigen eine Demo-Anlage mit erfundenen Werten.
 8. [Anlage teilen](#anlage-teilen)
 9. [API-Schlüssel](#api-schlüssel)
 10. [Datenexport](#datenexport)
-11. [Fragen und Probleme](#fragen-und-probleme)
+11. [Benachrichtigungen](#benachrichtigungen)
+12. [Wirtschaftlichkeit](#wirtschaftlichkeit)
+13. [Fragen und Probleme](#fragen-und-probleme)
 
 ## Anmelden
 
@@ -275,6 +277,80 @@ Erzeugung), `house_w`, `grid_import_w` (Bezug), `grid_export_w` (Einspeisung),
 
 5-Minuten-Werte bleiben standardmäßig ein Jahr gespeichert, Tageswerte dauerhaft. Exportiere
 regelmäßig, wenn du die genauen Werte behalten willst. Höchstens 10 Exporte pro 10 Minuten.
+
+## Benachrichtigungen
+
+<img src="../images/de/notify.png" width="300" alt="Benachrichtigungen">
+
+Unter „Benachrichtigungen“ im Menü meldet ReCT, wenn mit deinen Anlagen etwas nicht stimmt.
+Der Menüpunkt erscheint nur, wenn der Betreiber Benachrichtigungen für dein Konto erlaubt.
+E-Mails gibt es nicht; Nachrichten kommen als Push im Browser oder in der installierten App
+an, auf Wunsch zusätzlich über [ntfy](https://ntfy.sh).
+
+1. **Dieses Gerät:** „Für dieses Gerät einschalten“ fragt nach der Erlaubnis und meldet den
+   Browser an. Mach das auf jedem Handy oder Rechner, der Nachrichten bekommen soll. Auf
+   iPhone und iPad geht das nur in der installierten App (ab iOS 16.4), nicht in Safari selbst.
+2. **Benachrichtige mich, wenn …**
+   - *die Anlage keine Daten sendet seit* 15 Minuten bis 6 Stunden; eine weitere Nachricht,
+     sobald sie wieder sendet,
+   - *der Wechselrichter einen neuen Fehler meldet*; eine weitere Nachricht, wenn alle Fehler
+     behoben sind,
+   - *die Batterie fällt unter* 5 bis 30 %; die nächste Nachricht erst, wenn sie zwischendurch
+     wieder 5 % darüber lag.
+3. **ntfy-Topic (optional):** Nachrichten gehen zusätzlich an dieses Topic auf dem ntfy-Server,
+   den der Betreiber eingestellt hat. Installiere die ntfy-App und abonniere dasselbe Topic.
+   Wer das Topic kennt, kann mitlesen. Wähle deshalb einen langen, zufälligen Namen.
+4. **Test:** schickt eine Testnachricht an alle deine Geräte und dein ntfy-Topic.
+
+Die Regeln gelten für alle Anlagen, die du siehst, auch geteilte. ReCT prüft einmal pro Minute.
+
+## Wirtschaftlichkeit
+
+<img src="../images/de/economics.png" width="300" alt="Wirtschaftlichkeit">
+
+Unter „Wirtschaftlichkeit“ im Menü rechnet ReCT die Energie der gewählten Anlage in Geld um.
+Der Menüpunkt erscheint nur, wenn der Betreiber das für dein Konto erlaubt.
+
+**Kennzahlen** für einen Monat oder ein Jahr (Buttons „Monat“ und „Jahr“, Pfeile zum Wechseln):
+
+| Kennzahl | Berechnung |
+|----------|------------|
+| Ersparnis | selbst verbrauchte Energie (Verbrauch − Netzbezug) × Bezugspreis |
+| Einspeisevergütung | Einspeisung × Einspeisepreis |
+| Nutzen gesamt | Ersparnis + Einspeisevergütung |
+| Netzkosten | Netzbezug × Bezugspreis |
+| Autarkie | Anteil des Verbrauchs, der nicht aus dem Netz kommt |
+| Eigenverbrauch | Anteil der Erzeugung, der vor Ort genutzt wird (Haus oder Batterie) |
+
+Darunter der gleiche Zeitraum im Vorjahr und eine Tabelle pro Tag oder Monat (Energie in kWh).
+ReCT rechnet alle 5 Minuten mit dem Preis, der in diesem Moment gilt. Tage, deren
+5-Minuten-Werte schon gelöscht sind (standardmäßig älter als ein Jahr), rechnet ReCT mit den
+Tageswerten und dem mittleren Preis des Tages; sie sind mit * markiert.
+
+**Strompreise** gehören zur Anlage: Alle, die sie sehen, sehen dieselben Preise und können sie
+ändern. Trag je einen Preis für Netzbezug und Einspeisung ein. Jeder gilt ab seinem Tag bis zum
+nächsten Preis derselben Art. Ändert sich dein Tarif, füge einen neuen Preis mit dem neuen
+Datum hinzu, statt den alten zu ändern; vergangene Monate behalten ihren alten Preis.
+
+| Art | Verwendung |
+|-----|------------|
+| Festpreis | Ein Preis in ct/kWh, z. B. 34,90. |
+| Zeittarif | Bis zu drei Zeitfenster mit eigenem Preis, z. B. 22:00–06:00 zu 27,50; außerhalb gilt der andere Preis. Fenster dürfen über Mitternacht gehen. |
+| Dynamischer Tarif, Börsenpreis | Day-Ahead-Preis für Deutschland oder Österreich von aWATTar, dazu Aufschlag deines Anbieters und MwSt.: (Preis + Aufschlag) × (1 + MwSt.). ReCT holt die Preise selbst, bis zu ein Jahr zurück. |
+| Dynamischer Tarif, hochgeladene CSV | Eigene Preise pro Stunde oder Viertelstunde, z. B. aus der Rechnung deines Anbieters. |
+
+CSV für hochgeladene Preise: eine Zeile pro Intervall, Zeit und Preis in ct/kWh, getrennt durch
+Semikolon (Dezimalkomma erlaubt) oder Komma (Dezimalpunkt). Eine Kopfzeile wird übersprungen.
+
+```
+zeit;preis
+2026-12-01T00:00;31,25
+2026-12-01T01:00;29,80
+```
+
+Zeiten ohne Zeitzone gelten als Ortszeit. Jeder Preis gilt bis zur nächsten Zeile. Ein neuer
+Upload ersetzt die Preise in seinem Zeitraum. Fehlt für einen Moment ein Preis, zeigt ReCT
+keinen Betrag statt eines falschen.
 
 ## Fragen und Probleme
 

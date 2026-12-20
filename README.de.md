@@ -158,6 +158,20 @@ Excel (XLSX), LibreOffice (ODS) oder InfluxDB Line Protocol, oder alles als eine
 Der Admin schaltet ihn unter „Verwaltung“ → „Datenexport“ frei: aus (Standard), alle Nutzer
 oder nur freigeschaltete Nutzer. Details: [Benutzerhandbuch](docs/de/benutzerhandbuch.md#datenexport).
 
+## Benachrichtigungen, Wirtschaftlichkeit und Branding
+
+- **Benachrichtigungen:** Push-Nachrichten in die installierte App oder den Browser, auf Wunsch
+  über ntfy, wenn eine Anlage offline geht, einen Fehler meldet oder die Batterie unter eine
+  Schwelle fällt. Keine E-Mails.
+- **Wirtschaftlichkeit:** Ersparnis, Einspeisevergütung, Autarkie und Eigenverbrauch pro Monat
+  und Jahr, mit Festpreis, Zeittarif, hochgeladenen CSV-Preisen oder Börsenpreisen von aWATTar.
+- **Branding:** Name, Farben, Logo und Fußzeile einer Instanz; Quellcode-Link und Hinweis zu RCT
+  bleiben immer.
+
+Benachrichtigungen und Wirtschaftlichkeit haben dieselben drei Modi wie die API (Standard: aus).
+Details: [Benutzerhandbuch](docs/de/benutzerhandbuch.md#benachrichtigungen),
+[Betriebshandbuch](docs/de/betriebshandbuch.md#verwaltung).
+
 ## Impressum und Datenschutz
 
 Wer eine Instanz für andere betreibt, braucht in Deutschland meist ein Impressum und eine
