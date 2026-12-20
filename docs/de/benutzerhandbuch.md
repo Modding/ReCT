@@ -106,8 +106,9 @@ Auf dem Computer ist dieselbe Ansicht breiter:
 
 - Netz: über null Bezug, unter null Einspeisung.
 - Batterie: über null Entladung, unter null Ladung.
-- Lücken bedeuten, dass die Anlage offline war. ReCT füllt sie, wo möglich, aus den Logs des
-  Wechselrichters; bei Master/Slave-Anlagen fehlen in solchen Zeiten PV und Batterie der Slaves.
+- Lücken bedeuten, dass die Anlage offline war. Ganze Tage ohne Daten kann ein Admin aus den
+  Logs des Wechselrichters füllen; bei Master/Slave-Anlagen fehlen dort PV und Batterie der
+  Slaves.
 
 **Monat.** Balken je Tag für Erzeugung und Verbrauch, darunter die Summen des Monats.
 

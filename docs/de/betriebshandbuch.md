@@ -37,8 +37,8 @@ Wechselrichter (Master) ──TCP 8899──▶ ReCT ◀──HTTPS── Revers
 - Der Wechselrichter sendet seine Werte von selbst, etwa alle 20 Sekunden, und baut die
   Verbindung alle 5 Minuten neu auf. ReCT ändert nie eine Einstellung des Wechselrichters.
   Bei Master/Slave-Anlagen liest ReCT die Slave-Werte per Leseanfrage über dieselbe
-  Verbindung beim Master. Lücken im Verlauf füllt ReCT aus den Logs des Wechselrichters
-  (siehe Historie-Import unter Verwaltung).
+  Verbindung beim Master. Auf Wunsch eines Admins liest ReCT die Logs des Wechselrichters
+  für Tage ohne Daten (siehe Historie-Import unter Verwaltung).
 - Ein Container, ein Prozess: Port 8899 für die Wechselrichter, Port 8021 für Web-App und API.
 - Speicher: Livewerte nur im Arbeitsspeicher; 5-Minuten-Mittel (Standard 365 Tage) und
   Tageswerte (unbegrenzt) in SQLite. Rund 10 MB pro Anlage und Jahr. Rohdaten und die
@@ -205,12 +205,14 @@ Selbst-Hinzufügen eine Batterie-Seriennummer braucht.
 letzten Daten und den Benutzern, die sie sehen.
 
 **Historie-Import.** Der Wechselrichter führt eigene Logs: 5-Minuten-Werte für etwa die
-letzten ein bis drei Monate und Tageswerte deutlich weiter zurück. ReCT liest sie über die
-Portal-Verbindung und füllt nur Lücken: vor ReCT oder während die Anlage offline war. Selbst
-aufgezeichnete Daten ersetzt ReCT nie. Das läuft von selbst etwa eine Minute nach einer
-Verbindung, danach höchstens einmal pro Stunde. Unter jeder Anlage steht, was ergänzt wurde;
-„Historie importieren“ liest auch die Tageswerte neu und startet bei der nächsten Verbindung
-(innerhalb von 5 Minuten).
+letzten ein bis drei Monate und Tageswerte deutlich weiter zurück. Den Import startet nur
+ein Admin, mit „Historie importieren“ unter der Anlage. Er beginnt bei der nächsten Verbindung
+des Wechselrichters (innerhalb von 5 Minuten, dann noch etwa eine Minute) und läuft über
+weitere Verbindungen weiter, bis er fertig ist. Unter jeder Anlage steht, was ergänzt wurde.
+
+ReCT füllt nur ganze vergangene Tage ohne jede Daten, etwa aus der Zeit vor ReCT. Ein Tag,
+den ReCT aufgezeichnet hat, auch nur teilweise, bleibt genau so; seine Lücken füllt ReCT
+nicht. Den laufenden Tag importiert ReCT nie.
 
 - Ein Log wird mit einem WRITE-Befehl gelesen, der nur einen Zeitstempel trägt, gesendet an
   eine der `logger.*_log_ts`-IDs. Das wählt aus, was gelesen wird, und ändert keine
@@ -219,7 +221,7 @@ Verbindung, danach höchstens einmal pro Stunde. Unter jeder Anlage steht, was e
   importierten Tagen PV und Batterie der Slaves; der Hausverbrauch ist trotzdem vollständig.
 - Tages-Logs haben keine Batteriewerte, und ihre Tage sind UTC-Tage. Ein importierter Tag
   kann deshalb um ein bis zwei Stunden gegen den lokalen Tag verschoben sein. Tage im Bereich
-  des 5-Minuten-Logs rechnet ReCT exakt aus den 5-Minuten-Werten.
+  des 5-Minuten-Logs rechnet ReCT aus den 5-Minuten-Werten.
 - Der erste Import liest einige hundert kleine Antworten, verteilt über mehrere Verbindungen.
 
 **API-Zugriff.**

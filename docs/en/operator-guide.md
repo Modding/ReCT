@@ -36,7 +36,8 @@ Inverter (master) ──TCP 8899──▶ ReCT ◀──HTTPS── reverse prox
 - The inverter pushes its values on its own, about every 20 seconds, and reconnects every
   5 minutes. ReCT never changes a setting of the inverter. In master/slave systems ReCT reads
   the slave values from the master with read requests over the same connection. To fill gaps
-  in the history, ReCT asks the inverter's own logs (see History import under Administration).
+  in the history, an admin can have ReCT read the inverter's own logs (see History import under
+  Administration).
 - One container, one process: port 8899 for the inverters, port 8021 for web app and API.
 - Storage: live values only in memory; 5-minute means (365 days by default) and day totals
   (without limit) in SQLite. Roughly 10 MB per system and year. Raw data and the WLAN
@@ -200,11 +201,14 @@ system yourself needs a battery serial number.
 the users who see them.
 
 **History import.** The inverter keeps logs of its own: 5-minute values for roughly the last
-one to three months and day totals much further back. ReCT reads them over the portal
-connection and fills only gaps: before ReCT existed, or while the system was offline. It never
-replaces data it recorded itself. This runs on its own about one minute after a connection,
-and then at most once an hour. Below each system you see what was added; "Import history"
-also reads the day totals again and starts at the next connection (within 5 minutes).
+one to three months and day totals much further back. Only an admin starts the import, with
+"Import history" below the system. It begins at the next connection of the inverter (within
+5 minutes, then about one more minute) and continues over further connections until it is
+complete. Below each system you see what was added.
+
+ReCT fills only whole past days without any data, for example before ReCT existed. A day ReCT
+recorded, even in part, stays exactly as it is; ReCT does not fill its gaps. The running day is
+never imported.
 
 - A log is read by a WRITE frame that carries only a timestamp, sent to one of the
   `logger.*_log_ts` ids. That selects what to read and changes no setting. ReCT sends WRITE
@@ -213,7 +217,7 @@ also reads the day totals again and starts at the next connection (within 5 minu
   PV and battery of the slaves; house consumption is still complete.
 - Day logs have no battery figures, and their days are UTC days, so an imported day may be
   shifted by one or two hours against the local day. Days within the 5-minute log are
-  computed exactly from the 5-minute values.
+  computed from the 5-minute values.
 - The first import reads a few hundred small answers, spread over several connections.
 
 **API access.**

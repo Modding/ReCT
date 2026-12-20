@@ -415,7 +415,8 @@
     "running": "Historie wird importiert …",
     "waiting": "Import wartet auf die nächste Verbindung des Wechselrichters.",
     "never": "Historie noch nicht importiert.",
-    "done": "Historie: {samples} 5-Minuten-Werte und {days} Tage ergänzt, zuletzt {ago}."
+    "done": "Historie: {samples} 5-Minuten-Werte und {days} Tage ergänzt, zuletzt {ago}.",
+    "confirm": "Vergangene Tage ohne Daten aus den Logs des Wechselrichters füllen? Aufgezeichnete Tage bleiben unverändert. Bei Master/Slave-Anlagen fehlen in importierten Tagen PV und Batterie der Slaves."
   },
   "errors": {
     "unknown": "Fehler {status}",

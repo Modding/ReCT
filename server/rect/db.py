@@ -75,11 +75,10 @@ CREATE TABLE IF NOT EXISTS daily (
     PRIMARY KEY (sn, day)
 ) WITHOUT ROWID;
 
--- Import of the inverter's own logs into the gaps of samples and daily (history.py).
+-- Admin-requested import of the inverter's own logs for days without data (history.py).
 CREATE TABLE IF NOT EXISTS history_import (
     sn        TEXT PRIMARY KEY REFERENCES inverters(sn) ON DELETE CASCADE,
     requested INTEGER NOT NULL DEFAULT 0,
-    days_done INTEGER NOT NULL DEFAULT 0,
     samples   INTEGER NOT NULL DEFAULT 0,
     days      INTEGER NOT NULL DEFAULT 0,
     last_done INTEGER

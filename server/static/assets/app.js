@@ -1573,6 +1573,7 @@ const actions = {
     renderHistory().catch((err) => toast(err.message));
   },
   async "history-import"(el) {
+    if (!confirm(t("history_import.confirm"))) return;
     await api(`/api/admin/inverters/${encodeURIComponent(el.dataset.sn)}/history`, { method: "POST", body: {} });
     toast(t("history_import.queued"));
     await refreshAfterAdminChange();

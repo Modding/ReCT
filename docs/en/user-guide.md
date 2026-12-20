@@ -104,8 +104,9 @@ The dotted line is the SOC with its own scale on the right.
 
 - Grid: above zero import, below zero export.
 - Battery: above zero discharging, below zero charging.
-- Gaps mean that the system was offline. ReCT fills them from the inverter's own logs where
-  it can; in master/slave systems such filled times lack the slaves' PV and battery.
+- Gaps mean that the system was offline. An admin can fill whole days without any data
+  from the inverter's own logs; in master/slave systems such days lack the slaves' PV and
+  battery.
 
 **Month.** Bars per day for generation and consumption, below them the totals of the month.
 

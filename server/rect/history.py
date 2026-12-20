@@ -1,4 +1,4 @@
-"""Imports the inverter's own logs into the gaps of ReCT's history.
+"""Imports the inverter's own logs for days without any history in ReCT.
 
 The inverter keeps logs of its own: 5-minute means for roughly the last one to
 three months, and day totals reaching back much further. A log is read by
@@ -7,11 +7,13 @@ the entries up to that time (5-minute logs: 12 hours, day logs: 288 days).
 These WRITE frames select what to read and change no setting. They are the only
 WRITE frames ReCT ever sends, and only to the ids in LOG_IDS (see log_request).
 
-Only gaps are filled; existing rows are never replaced, and a bucket written
-by the live data later replaces an imported one. The logs only know the
-inverter that answers, so in a master/slave system the slaves' PV and battery
-are missing from imported rows. House consumption stays complete, because the
-master's S0 value covers the slaves' AC power.
+The import runs only when an admin asks for it, and it fills only whole past
+days that have no data at all: a day ReCT recorded, even in part, is never
+touched, and neither is the running day. The reason: the logs only know the
+inverter that answers, so in a master/slave system imported data lacks the
+slaves' PV and battery; mixing it into recorded days would make them worse.
+House consumption stays complete, because the master's S0 value covers the
+slaves' AC power.
 
 Log timestamps are UTC: a 5-minute entry at T is the mean power over
 (T - 300, T]; a day entry at 23:59:59 holds that UTC day.
@@ -22,7 +24,7 @@ import logging
 import math
 import struct
 import time
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Awaitable, Callable
 
 from rctclient.frame import make_frame
@@ -30,7 +32,7 @@ from rctclient.registry import REGISTRY
 from rctclient.types import Command
 
 from . import config
-from .live import BUCKET_S, Hub, Inverter, negative_part, positive
+from .live import BUCKET_S, Hub, Inverter, day_bounds, negative_part, positive
 
 log = logging.getLogger("rect.history")
 
@@ -56,12 +58,10 @@ LOG_IDS = {name: REGISTRY.get_by_name(name).object_id for name in (*MINUTE_LOGS.
 ALLOWED_IDS = frozenset(LOG_IDS.values())
 
 START_DELAY_S = 60  # let the slave and battery values arrive first
-RUN_INTERVAL_S = 3600  # after a complete run; gaps only appear while offline
 REQUEST_TIMEOUT_S = 15
 REQUEST_PAUSE_S = 0.3  # keep the load on the inverter low
 WINDOW_S = 12 * 3600  # one answer of a 5-minute log
-GAP_TOLERANCE = 2  # buckets a window may miss before it is fetched
-EMPTY_WINDOWS_STOP = 2  # the 5-minute log ends after this many empty answers
+EMPTY_DAYS_STOP = 2  # the 5-minute log ends after this many days without entries
 MAX_DAY_REQUESTS = 40  # per day log, 288 days each
 MIN_TS = int(datetime(2015, 1, 1, tzinfo=timezone.utc).timestamp())  # unset entries carry the year 2000
 MAX_W = 100_000
@@ -107,37 +107,38 @@ def state(hub: Hub, sn: str) -> dict:
 
 
 def request(hub: Hub, sn: str) -> None:
-    """Asks for a full run, day logs included, at the next connection."""
+    """Admin request: the import runs at the next connections until it is complete."""
     hub.db.run(
-        "INSERT INTO history_import (sn, requested) VALUES (?, 1) "
-        "ON CONFLICT(sn) DO UPDATE SET requested = 1, days_done = 0",
+        "INSERT INTO history_import (sn, requested) VALUES (?, 1) ON CONFLICT(sn) DO UPDATE SET requested = 1",
         sn,
     )
 
 
-def due(hub: Hub, sn: str, now: float) -> bool:
-    row = hub.db.one("SELECT requested, last_done FROM history_import WHERE sn = ?", sn)
-    return row is None or bool(row["requested"]) or not row["last_done"] or now - row["last_done"] >= RUN_INTERVAL_S
+def requested(hub: Hub, sn: str) -> bool:
+    row = hub.db.one("SELECT requested FROM history_import WHERE sn = ?", sn)
+    return bool(row and row["requested"])
+
+
+def has_data(hub: Hub, sn: str, day: date) -> bool:
+    start, end = day_bounds(day)
+    return (
+        hub.db.one("SELECT 1 FROM samples WHERE sn = ? AND ts >= ? AND ts < ? LIMIT 1", sn, start, end) is not None
+        or hub.db.one("SELECT 1 FROM daily WHERE sn = ? AND day = ?", sn, day.isoformat()) is not None
+    )
 
 
 async def run(read_log: ReadLog, hub: Hub, inv: Inverter) -> None:
-    """One import pass over an open connection of the inverter."""
+    """One import pass over an open connection of the inverter, if an admin asked for it."""
     sn = inv.sn
-    if sn in running or not due(hub, sn, time.time()):
+    if sn in running or not requested(hub, sn):
         return
     running[sn] = False
     try:
         await asyncio.sleep(START_DELAY_S)
         running[sn] = True
-        hub.db.run("INSERT OR IGNORE INTO history_import (sn, requested) VALUES (?, 0)", sn)
         await import_samples(read_log, hub, inv)
-        row = hub.db.one("SELECT days_done FROM history_import WHERE sn = ?", sn)
-        if not row["days_done"]:
-            await import_days(read_log, hub, inv)
-        hub.db.run(
-            "UPDATE history_import SET requested = 0, days_done = 1, last_done = ? WHERE sn = ?",
-            int(time.time()), sn,
-        )
+        await import_days(read_log, hub, inv)
+        hub.db.run("UPDATE history_import SET requested = 0, last_done = ? WHERE sn = ?", int(time.time()), sn)
         log.info("history import for %s complete", sn)
     except (asyncio.TimeoutError, ConnectionError, OSError):
         log.info("history import for %s interrupted; continues at the next connection", sn)
@@ -146,25 +147,15 @@ async def run(read_log: ReadLog, hub: Hub, inv: Inverter) -> None:
 
 
 async def import_samples(read_log: ReadLog, hub: Hub, inv: Inverter) -> int:
-    """Walks back from now in 12-hour windows and fills those with missing buckets."""
+    """Walks back from yesterday and fills each day without data from the 5-minute logs."""
     db, sn = hub.db, inv.sn
-    now = time.time()
-    end = int((now - 3 * BUCKET_S) // BUCKET_S) * BUCKET_S  # leave the live bucket alone
-    floor = now - config.RETENTION_DAYS * 86400
-    expected = WINDOW_S // BUCKET_S
+    day = datetime.now(config.TZ).date() - timedelta(days=1)
+    oldest = day - timedelta(days=config.RETENTION_DAYS - 2)
     empty = added = 0
-    while end - WINDOW_S >= floor and empty < EMPTY_WINDOWS_STOP:
-        start = end - WINDOW_S
-        have = db.one("SELECT COUNT(*) AS n FROM samples WHERE sn = ? AND ts >= ? AND ts < ?", sn, start, end)["n"]
-        if have < expected - GAP_TOLERANCE:
-            logs: dict[str, dict[int, float]] = {}
-            for key, name in MINUTE_LOGS.items():
-                if key in ("battery", "soc") and not inv.has_battery:
-                    continue
-                logs[key] = await read_log(LOG_IDS[name], end)
-                await asyncio.sleep(REQUEST_PAUSE_S)
-                if key == "pv1" and not logs[key]:
-                    break  # nothing logged here
+    while day >= oldest and empty < EMPTY_DAYS_STOP:
+        if not has_data(hub, sn, day):
+            start, end = day_bounds(day)
+            logs = await read_day(read_log, inv, start, end)
             if logs.get("pv1"):
                 empty = 0
                 count = store_samples(hub, inv, logs, start, end)
@@ -172,20 +163,36 @@ async def import_samples(read_log: ReadLog, hub: Hub, inv: Inverter) -> int:
                 db.run("UPDATE history_import SET samples = samples + ? WHERE sn = ?", count, sn)
             else:
                 empty += 1
-        end = start
+        day -= timedelta(days=1)
     return added
 
 
+async def read_day(read_log: ReadLog, inv: Inverter, start: int, end: int) -> dict[str, dict[int, float]]:
+    """All 5-minute entries of the logs for the buckets in [start, end)."""
+    logs: dict[str, dict[int, float]] = {}
+    for key, name in MINUTE_LOGS.items():
+        if key in ("battery", "soc") and not inv.has_battery:
+            continue
+        entries: dict[int, float] = {}
+        until = end
+        while until > start:  # 12 hours per answer; a day is 23 to 25 hours
+            entries.update(await read_log(LOG_IDS[name], until))
+            await asyncio.sleep(REQUEST_PAUSE_S)
+            until -= WINDOW_S
+        logs[key] = {ts: v for ts, v in entries.items() if start < ts <= end}
+        if key == "pv1" and not logs[key]:
+            break  # nothing logged on this day
+    return logs
+
+
 def store_samples(hub: Hub, inv: Inverter, logs: dict[str, dict[int, float]], start: int, end: int) -> int:
+    """Writes one day in one transaction, so a day is never imported in part."""
     db, sn = hub.db, inv.sn
-    days: set[date] = set()
     added = 0
     db.run("BEGIN")
     try:
         for ts in sorted(logs["pv1"]):
             bucket = ts - BUCKET_S
-            if not start <= bucket < end:
-                continue
 
             def value(key: str) -> float | None:
                 return _bounded(logs.get(key, {}).get(ts), MAX_W)
@@ -207,20 +214,18 @@ def store_samples(hub: Hub, inv: Inverter, logs: dict[str, dict[int, float]], st
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 sn, bucket, *row,
             )
-            if cur.rowcount:
-                added += 1
-                days.add(datetime.fromtimestamp(bucket, config.TZ).date())
+            added += cur.rowcount
         db.run("COMMIT")
     except BaseException:
         db.run("ROLLBACK")
         raise
-    for day in sorted(days):
-        hub.update_daily(sn, day)
+    if added:
+        hub.update_daily(sn, datetime.fromtimestamp(start, config.TZ).date())
     return added
 
 
 async def import_days(read_log: ReadLog, hub: Hub, inv: Inverter) -> int:
-    """Adds day totals for days without any row; these are UTC days."""
+    """Adds day totals for past days without any data; these are UTC days."""
     db, sn = hub.db, inv.sn
     totals: dict[date, dict[str, float]] = {}
     for key, name in DAY_LOGS.items():
@@ -239,8 +244,8 @@ async def import_days(read_log: ReadLog, hub: Hub, inv: Inverter) -> int:
     db.run("BEGIN")
     try:
         for day, t in sorted(totals.items()):
-            if day >= today or not any(t.get(k) for k in ("pv1", "load", "grid_in")):
-                continue  # running day, or before the inverter was installed
+            if day >= today or not any(t.get(k) for k in ("pv1", "load", "grid_in")) or has_data(hub, sn, day):
+                continue  # running day, before the inverter was installed, or recorded by ReCT
             load, ext = t.get("load"), t.get("ext")
             cur = db.run(
                 "INSERT OR IGNORE INTO daily (sn, day, pv_wh, ext_wh, house_wh, import_wh, export_wh, charge_wh, discharge_wh) "

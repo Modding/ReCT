@@ -714,6 +714,7 @@ async def main():
 
     # history import: a fake inverter answers the log requests over its portal connection
     import time as _time
+    from datetime import timedelta as _td
     from rctclient.frame import ReceiveFrame as _RF
     from rect import history
     history.START_DELAY_S = 0
@@ -724,16 +725,22 @@ async def main():
     except ValueError:
         check(True, "log requests only to log ids")
     sn9 = "0000A000000009"
+    today = datetime.now(config.TZ).date()
+    d1, d2, d3 = (today - _td(days=k) for k in (1, 2, 3))
+    d1_start, d1_end = live.day_bounds(d1)
+    d2_start, d2_end = live.day_bounds(d2)
+    d3_start, d3_end = live.day_bounds(d3)
     t_now = int(_time.time())
-    log_first = (t_now - 2 * 86400) // 300 * 300
-    log_last = (t_now - 1800) // 300 * 300
+    log_first = d3_start + 12 * 3600  # the 5-minute log begins at noon three days ago
+    log_last = t_now // 300 * 300
     minute_values = {"ea": 600.0, "eb": 0.0, "eext": 0.0, "eload": 400.0, "egrid_load": 100.0,
                      "egrid_feed": -50.0, "ebat": 200.0, "soc": 0.5}
     utc_midnight = t_now // 86400 * 86400
     day_ends = [utc_midnight - k * 86400 - 1 for k in range(1, 101)]  # 23:59:59 UTC of the last 100 days
     day_values = {"ea": 5000.0, "eb": 0.0, "eext": 0.0, "eload": 20000.0, "egrid_load": 15000.0, "egrid_feed": -100.0}
-    kept_bucket = log_first + 3600
-    db.run("INSERT INTO samples (sn, ts, pv1) VALUES (?, ?, 111.0)", sn9, kept_bucket)
+    # yesterday was recorded by ReCT, but only in part: it must stay as it is
+    db.run("INSERT INTO samples (sn, ts, pv1) VALUES (?, ?, 111.0)", sn9, d1_start + 3600)
+    hub.update_daily(sn9, d1)
     seen = []
 
     def log_answer(name: str, until: int) -> bytes:
@@ -765,45 +772,65 @@ async def main():
                     fr = _RF()
                 buf = buf[used:]
 
-    r9, w9 = await asyncio.open_connection("127.0.0.1", port)
-    for name, value in (("battery.bms_sn", "0000B000000009"), ("inverter_sn", sn9)):
-        info = REGISTRY.get_by_name(name)
-        w9.write(make_frame(Command.RESPONSE, info.object_id, encode_value(info.response_data_type, value)))
-    await w9.drain()
-    responder = asyncio.create_task(fake_inverter(r9, w9))
+    async def connect_fake():
+        r, w = await asyncio.open_connection("127.0.0.1", port)
+        for name, value in (("battery.bms_sn", "0000B000000009"), ("inverter_sn", sn9)):
+            info = REGISTRY.get_by_name(name)
+            w.write(make_frame(Command.RESPONSE, info.object_id, encode_value(info.response_data_type, value)))
+        await w.drain()
+        return w, asyncio.create_task(fake_inverter(r, w))
+
+    w9, responder = await connect_fake()
+    await asyncio.sleep(0.5)
+    check(not any(c == Command.WRITE for c, _ in seen) and not history.state(hub, sn9)["last_done"],
+          "no import without an admin request")
+    responder.cancel()
+    w9.close()
+    async with TestClient(TestServer(make_app(db, hub))) as admin:
+        await admin.post("/api/login", json={"username": "admin", "password": "adminpass1"})
+        r = await admin.post(f"/api/admin/inverters/{sn9}/history", json={})
+        check(r.status == 200 and (await r.json())["requested"], "admin requests an import")
+        lst = await (await admin.get("/api/admin/inverters")).json()
+        check(next(i for i in lst if i["sn"] == sn9)["history"]["requested"], "import state in the admin list")
+        check((await admin.post("/api/admin/inverters/0000X/history", json={})).status == 404, "import of unknown inverter refused")
+        async with TestClient(TestServer(make_app(db, hub))) as anon:
+            check((await anon.post(f"/api/admin/inverters/{sn9}/history", json={})).status in (401, 403), "import needs admin")
+    w9, responder = await connect_fake()
     for _ in range(200):
         await asyncio.sleep(0.1)
         if history.state(hub, sn9)["last_done"]:
             break
     st = history.state(hub, sn9)
-    check(st["last_done"] and not st["running"] and st["samples"] > 500 and st["days"] >= 97, f"history import complete {st}")
+    check(st["last_done"] and not st["running"] and not st["requested"] and st["days"] >= 95, f"history import complete {st}")
     writes = [i for c, i in seen if c == Command.WRITE]
     check(writes and all(i in history.ALLOWED_IDS for i in writes) and all(c in (Command.READ, Command.WRITE) for c, _ in seen),
           "only READ and log requests sent")
-    row = db.one("SELECT * FROM samples WHERE sn = ? AND ts = ?", sn9, log_last - 300)
+
+    def count(start, end):
+        return db.one("SELECT COUNT(*) AS n FROM samples WHERE sn = ? AND ts >= ? AND ts < ?", sn9, start, end)["n"]
+
+    check(count(d1_start, d1_end) == 1 and db.one("SELECT pv1 FROM samples WHERE sn = ? AND ts = ?", sn9, d1_start + 3600)["pv1"] == 111.0,
+          "recorded day untouched, not even its gaps")
+    check(count(d2_start, d2_end) == (d2_end - d2_start) // 300, f"empty day filled completely ({count(d2_start, d2_end)})")
+    check(count(d3_start, d3_end) == (d3_end - log_first) // 300 + 1, f"day only partly in the log: what the log has ({count(d3_start, d3_end)})")
+    check(count(live.day_bounds(today)[0], t_now + 86400) == 0, "running day never imported")
+    check(count(0, d3_start) == 0, "nothing before the log")
+    row = db.one("SELECT * FROM samples WHERE sn = ? AND ts = ?", sn9, d2_start + 3600)
     check(row is not None and row["pv1"] == 600 and row["house"] == 400 and row["grid_out"] == 50 and row["bat_out"] == 200
           and row["bat_in"] == 0 and row["soc"] == 50 and row["pv_slave"] is None and row["ext"] is None,
           f"imported 5-minute row mapped {dict(row) if row else None}")
-    check(db.one("SELECT pv1 FROM samples WHERE sn = ? AND ts = ?", sn9, kept_bucket)["pv1"] == 111.0, "existing sample kept")
-    check(db.one("SELECT COUNT(*) AS n FROM samples WHERE sn = ? AND ts < ?", sn9, log_first - 300)["n"] == 0, "nothing outside the log")
+    check(abs(db.one("SELECT pv_wh FROM daily WHERE sn = ? AND day = ?", sn9, d1.isoformat())["pv_wh"] - 111 * 300 / 3600) < 1e-6,
+          "day total of the recorded day unchanged")
+    check(abs(db.one("SELECT pv_wh FROM daily WHERE sn = ? AND day = ?", sn9, d2.isoformat())["pv_wh"] - 600 * 24) < 30,
+          "day total of an imported day from its 5-minute values")
     old_day = _time.strftime("%Y-%m-%d", _time.gmtime(day_ends[20]))
     d = db.one("SELECT * FROM daily WHERE sn = ? AND day = ?", sn9, old_day)
     check(d is not None and d["pv_wh"] == 5000 and d["house_wh"] == 20000 and d["import_wh"] == 15000 and d["export_wh"] == 100
           and d["charge_wh"] is None, f"day total from the day log {dict(d) if d else None}")
     check(db.one("SELECT 1 FROM daily WHERE sn = ? AND day < '2001-01-01'", sn9) is None, "unset year-2000 entries skipped")
-    recent = datetime.fromtimestamp(log_last - 3600, config.TZ).date().isoformat()
-    d = db.one("SELECT pv_wh FROM daily WHERE sn = ? AND day = ?", sn9, recent)
-    check(d is not None and d["pv_wh"] != 5000, "days with 5-minute data computed from samples")
     before = len(seen)
     await history.run(lambda oid, ts: asyncio.sleep(0, {}), hub, hub.get(sn9))
-    check(len(seen) == before, "no new run within the hour")
-    async with TestClient(TestServer(make_app(db, hub))) as admin:
-        await admin.post("/api/login", json={"username": "admin", "password": "adminpass1"})
-        r = await admin.post(f"/api/admin/inverters/{sn9}/history", json={})
-        check(r.status == 200 and (await r.json())["requested"], "admin requests a new import")
-        lst = await (await admin.get("/api/admin/inverters")).json()
-        check(next(i for i in lst if i["sn"] == sn9)["history"]["requested"], "import state in the admin list")
-        check((await admin.post("/api/admin/inverters/0000X/history", json={})).status == 404, "import of unknown inverter refused")
+    check(len(seen) == before and not history.state(hub, sn9)["requested"], "no further run without a new request")
     responder.cancel()
     w9.close()
 
