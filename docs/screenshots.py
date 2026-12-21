@@ -211,6 +211,7 @@ async def start_server() -> tuple[str, int]:
         if hub.get(MASTER_SN):
             break
         await asyncio.sleep(0.1)
+    hub.register(MASTER_SN)  # as when the admin assigns it
     fill_history(db, hub)
     fill_insights(db)
 

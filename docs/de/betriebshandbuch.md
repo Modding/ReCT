@@ -88,8 +88,12 @@ Seriennummer ausgeben. ReCT begrenzt das so:
 
 - Werte einer Anlage kommen über eine Verbindung. Eine zweite Verbindung mit derselben
   Seriennummer von einer anderen Adresse wird abgewiesen (im Log: „second connection … refused“).
-- Pro Adresse höchstens 3 neue Seriennummern am Tag. Anlagen ohne Benutzer, die 30 Tage nichts
-  geschickt haben, vergisst ReCT mitsamt ihren Daten.
+- Eine neue Anlage ist erst „angelegt“, wenn der Admin sie zuweist oder eine Anfrage bestätigt.
+  Bis dahin hält ReCT sie nur im Arbeitsspeicher (höchstens 200 gleichzeitig) und speichert
+  nichts von ihr. Die Daten bis zur Zuweisung holt der Historie-Import vom Wechselrichter.
+  Nach einem Neustart von ReCT erscheint sie wieder, sobald sie sich neu verbindet (≤ 5 Minuten).
+- Pro Adresse höchstens 3 neue Seriennummern am Tag. Angelegte Anlagen ohne Benutzer, die 30
+  Tage nichts geschickt haben, vergisst ReCT mitsamt ihren Daten.
 - Benutzer bekommen eine Anlage erst, wenn der Admin die Anfrage bestätigt
   (siehe [Verwaltung](#verwaltung)).
 
@@ -220,8 +224,9 @@ Bestätige deshalb nur Anfragen von Leuten, die du kennst und denen die Anlage g
 Eintrag entfernt den Zugriff. Anlagen ohne Batterie lassen sich nur hier zuweisen, weil das
 Selbst-Hinzufügen eine Batterie-Seriennummer braucht.
 
-**Anlagen.** Alle Wechselrichter, die sich je verbunden haben, mit Online-Status, Zeit der
-letzten Daten und den Benutzern, die sie sehen.
+**Anlagen.** Alle angelegten Wechselrichter und alle gerade verbundenen, mit Online-Status, Zeit
+der letzten Daten und den Benutzern, die sie sehen. „nicht angelegt“: verbunden, aber noch
+keinem Konto zugewiesen; ReCT speichert ihre Daten erst ab der Zuweisung.
 
 **Historie-Import.** Der Wechselrichter führt eigene Logs: 5-Minuten-Werte für etwa die
 letzten ein bis drei Monate und Tageswerte deutlich weiter zurück. Den Import startet nur

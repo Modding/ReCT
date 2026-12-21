@@ -87,8 +87,12 @@ this:
 
 - Values of a system come over one connection. A second connection with the same serial
   number from another address is refused (log: "second connection … refused").
-- At most 3 new serial numbers per address and day. Systems without a user that sent nothing
-  for 30 days are forgotten together with their data.
+- A new system is only "registered" once the admin assigns it or approves a request. Until
+  then ReCT keeps it in memory only (at most 200 at once) and stores nothing of it. The history
+  import fetches the data up to the assignment from the inverter. After a restart of ReCT it
+  shows up again as soon as it reconnects (≤ 5 minutes).
+- At most 3 new serial numbers per address and day. Registered systems without a user that
+  sent nothing for 30 days are forgotten together with their data.
 - Users get a system only after the admin approves their request (see
   [Administration](#administration)).
 
@@ -217,8 +221,9 @@ from people you know and who own the system.
 removes the access. Systems without a battery can only be assigned here, because adding a
 system yourself needs a battery serial number.
 
-**Systems.** All inverters that ever connected, with online status, time of the last data and
-the users who see them.
+**Systems.** All registered inverters and all connected ones, with online status, time of the
+last data and the users who see them. "not registered": connected, but not assigned to an
+account yet; ReCT stores its data only from the assignment on.
 
 **History import.** The inverter keeps logs of its own: 5-minute values for roughly the last
 one to three months and day totals much further back. Only an admin starts the import, with

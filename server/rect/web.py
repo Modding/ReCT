@@ -504,6 +504,7 @@ async def pair(request: web.Request) -> web.Response:
     if db.one("SELECT 1 FROM user_inverters WHERE sn = ?", inv.sn):
         raise ApiError(409, "inverter_owned")
     if user["is_admin"]:
+        request.app[HUB].register(inv.sn)
         db.run("INSERT OR IGNORE INTO user_inverters (user_id, sn) VALUES (?, ?)", user["id"], inv.sn)
         return web.json_response({"ok": True, "sn": inv.sn, "pending": False})
     # Serial numbers come from port 8899, where anyone can claim to be any inverter.
@@ -1107,14 +1108,17 @@ async def admin_inverters(request: web.Request) -> web.Response:
     ):
         users.setdefault(row["sn"], []).append(row["username"])
     out = []
-    for row in db.q("SELECT sn FROM inverters ORDER BY name, sn"):
-        inv = hub.get(row["sn"])
+    stored = [hub.get(row["sn"]) for row in db.q("SELECT sn FROM inverters ORDER BY name, sn")]
+    # Unregistered ones are connected but not stored; assigning one registers it.
+    waiting = sorted(hub.unregistered(), key=lambda i: (i.name or i.sn).lower())
+    for inv in [*stored, *waiting]:
         out.append({
             **hub.summary(inv),
             "last_seen": int(inv.last_seen),
             "users": users.get(inv.sn, []),
-            "history": history.state(hub, inv.sn),
+            "history": history.state(hub, inv.sn) if inv.registered else None,
             "has_slaves": inv.has_slaves,
+            "registered": inv.registered,
         })
     return web.json_response(out)
 
@@ -1127,18 +1131,16 @@ async def admin_pair_requests(request: web.Request) -> web.Response:
         """SELECT p.user_id, u.username, p.sn, p.created_at FROM pair_requests p
              JOIN users u ON u.id = p.user_id ORDER BY p.created_at"""
     ):
-        inv = hub.get(row["sn"])
-        if inv is None:
-            continue
-        connection = inv.connection
+        inv = hub.get(row["sn"])  # None after a restart until the inverter connects again
+        connection = inv.connection if inv else None
         out.append({
             **dict(row),
-            "name": inv.name,
-            "online": inv.online(),
-            "first_seen": (db.one("SELECT first_seen FROM inverters WHERE sn = ?", inv.sn) or {"first_seen": 0})["first_seen"],
+            "name": inv.name if inv else "",
+            "online": bool(inv and inv.online()),
+            "first_seen": int(inv.first_seen) if inv else None,
             "peer": connection.peer if connection is not None else "",
             "owners": [r["username"] for r in db.q(
-                "SELECT u.username FROM user_inverters ui JOIN users u ON u.id = ui.user_id WHERE ui.sn = ?", inv.sn
+                "SELECT u.username FROM user_inverters ui JOIN users u ON u.id = ui.user_id WHERE ui.sn = ?", row["sn"]
             )],
         })
     return web.json_response(out)
@@ -1153,6 +1155,7 @@ async def admin_pair_request(request: web.Request) -> web.Response:
         raise ApiError(404, "request_not_found")
     db.run("DELETE FROM pair_requests WHERE user_id = ? AND sn = ?", user_id, sn)
     if request.method == "POST":
+        request.app[HUB].register(sn)  # from now on its values are stored
         db.run("INSERT OR IGNORE INTO user_inverters (user_id, sn) VALUES (?, ?)", user_id, sn)
     return web.json_response({"ok": True})
 
@@ -1162,6 +1165,7 @@ async def admin_history_import(request: web.Request) -> web.Response:
     hub, sn = request.app[HUB], request.match_info["sn"]
     if hub.get(sn) is None:
         raise ApiError(404, "inverter_not_found")
+    hub.register(sn)  # an import is only useful for a stored inverter
     history.request(hub, sn)
     return web.json_response(history.state(hub, sn))
 
@@ -1181,6 +1185,7 @@ async def admin_slave_history(request: web.Request) -> web.Response:
         raise ApiError(400, "no_slaves")
     if slave == sn or (inv.slaves and slave not in inv.slaves):
         raise ApiError(400, "not_a_slave")
+    hub.register(sn)
     result = await slave_history.merge(hub, sn, slave, minutes, days)
     return web.json_response({"slave": slave, **result})
 
@@ -1194,6 +1199,7 @@ async def admin_link(request: web.Request) -> web.Response:
         raise ApiError(404, "user_not_found")
     if request.app[HUB].get(sn) is None:
         raise ApiError(404, "inverter_not_found")
+    request.app[HUB].register(sn)
     db.run("INSERT OR IGNORE INTO user_inverters (user_id, sn) VALUES (?, ?)", user_id, sn)
     return web.json_response({"ok": True})
 

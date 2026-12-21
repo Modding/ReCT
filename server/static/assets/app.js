@@ -1681,7 +1681,7 @@ async function renderAdmin() {
               <td>${esc(q.name || q.sn)}<br><small class="muted mono">${esc(q.sn)}</small></td>
               <td><span class="badge ${q.online ? "ok" : "warn"}">${t(q.online ? "admin.online" : "admin.offline")}</span>
                 ${q.peer ? `<br><small class="muted mono">${esc(q.peer)}</small>` : ""}
-                <br><small class="muted">${t("admin.first_seen", { ago: ago(now - q.first_seen) })}</small></td>
+                ${q.first_seen ? `<br><small class="muted">${t("admin.first_seen", { ago: ago(now - q.first_seen) })}</small>` : ""}</td>
             </tr>
             <tr><td colspan="3">
               ${q.owners.length ? `<small class="muted">${t("admin.pair_owned", { names: esc(q.owners.join(", ")) })}</small><br>` : ""}
@@ -1743,9 +1743,11 @@ async function renderAdmin() {
                 <td><span class="badge ${i.online ? "ok" : "warn"}">${t(i.online ? "admin.online" : "admin.offline")}</span><br><small class="muted">${ago(now - i.last_seen)}</small></td>
                 <td><small>${esc(i.users.join(", ") || "–")}</small></td>
               </tr>
-              <tr><td colspan="3"><small class="muted">${historyStatus(i.history, now)}</small>
+              <tr><td colspan="3">${!i.registered
+                ? `<span class="badge warn">${t("admin.unregistered")}</span> <small class="muted">${t("admin.unregistered_help")}</small></td></tr>`
+                : `<small class="muted">${historyStatus(i.history, now)}</small>
                 ${i.history.running || i.history.requested ? "" : `<button class="btn small" data-action="history-import" data-sn="${esc(i.sn)}">${t("history_import.start")}</button>`}
-                ${i.has_slaves ? `<label class="btn small">${t("history_import.slave_upload")}<input type="file" accept=".json,application/json" data-change="slave-history" data-sn="${esc(i.sn)}" hidden></label>` : ""}</td></tr>`
+                ${i.has_slaves ? `<label class="btn small">${t("history_import.slave_upload")}<input type="file" accept=".json,application/json" data-change="slave-history" data-sn="${esc(i.sn)}" hidden></label>` : ""}</td></tr>`}`
             )
             .join("")}</table>`
         : `<p class="muted">${t("admin.none_connected")}</p>`}

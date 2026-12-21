@@ -50,7 +50,8 @@ MAX_BATTERY_SERIALS = 64  # per inverter; caps what a spoofed connection can add
 MAX_SLAVES = 16  # per inverter, same reason
 MAX_TEXT = 64  # longest text value kept from an inverter (the longest real one, the name, has 64 bytes)
 MAX_POWER_W = 1_000_000  # power values beyond this are not real
-UNOWNED_KEEP_DAYS = 30  # inverters no account has, e.g. scans or spoofed serials, are forgotten after this
+UNOWNED_KEEP_DAYS = 30  # registered inverters no account has any more are forgotten after this
+MAX_UNREGISTERED = 200  # unregistered inverters held in memory at once; more are refused
 # Never kept: wifi.* carries the WLAN settings including wifi.password.
 EXCLUDED_PREFIXES = ("wifi.",)
 EXCLUDED_NAMES = frozenset({"net.package"})
@@ -176,6 +177,10 @@ class Inverter:
         self._u_max: float | None = None
         self._stats = new_stats()
         self.connection = None  # the one ingest connection this inverter's values come from
+        # Registered: an admin assigned it or approved a request. Only then is anything of it
+        # written to the database; until then it lives in memory only (see Hub.register).
+        self.registered = True
+        self.first_seen = time.time()
         self.meta_changed = False  # name or battery serial changed; written with the next 5-minute bucket
 
     # -- incoming values --------------------------------------------------
@@ -429,17 +434,43 @@ class Hub:
             self.inverters[sn] = inv
         return inv
 
-    def attach(self, sn: str, peer: str) -> Inverter:
+    def attach(self, sn: str, peer: str) -> Inverter | None:
+        """The inverter of a new connection. An unknown serial number is kept in memory only,
+        so connections with made-up serials cannot fill the disk; None when too many are."""
         now = time.time()
         inv = self.get(sn)
         if inv is None:
-            self.db.run("INSERT INTO inverters (sn, first_seen, last_seen) VALUES (?, ?, ?)", sn, int(now), int(now))
+            if len(self.unregistered()) >= MAX_UNREGISTERED:
+                log.warning("too many unregistered inverters, %s from %s refused", sn, peer)
+                return None
             inv = Inverter(self, sn)
+            inv.registered = False
             self.inverters[sn] = inv
-            log.info("new inverter %s from %s", sn, peer)
+            log.info("new inverter %s from %s (not registered)", sn, peer)
         elif not inv.online(now):
             log.info("inverter %s online from %s", sn, peer)
         inv.touch()
+        return inv
+
+    def unregistered(self) -> list[Inverter]:
+        return [inv for inv in self.inverters.values() if not inv.registered]
+
+    def register(self, sn: str) -> Inverter:
+        """Stores the inverter from now on: when an admin assigns it or approves a request."""
+        inv = self.get(sn)
+        if inv is not None and inv.registered:
+            return inv
+        if inv is None:  # e.g. after a restart, before it connected again
+            inv = Inverter(self, sn)
+            self.inverters[sn] = inv
+        self.db.run(
+            "INSERT OR IGNORE INTO inverters (sn, name, bms_sn, first_seen, last_seen) VALUES (?, ?, ?, ?, ?)",
+            sn, inv.name, inv.bms_sn, int(time.time()), int(inv.last_seen),  # stored from now on
+        )
+        for serial in inv.battery_serials:
+            self.db.run("INSERT OR IGNORE INTO battery_serials (sn, serial) VALUES (?, ?)", sn, serial)
+        inv.registered = True
+        log.info("inverter %s registered", sn)
         return inv
 
     def remember_battery_serial(self, inv: Inverter, serial: str) -> None:
@@ -448,10 +479,12 @@ class Hub:
         if len(inv.battery_serials) >= MAX_BATTERY_SERIALS:
             return
         inv.battery_serials.add(serial)
-        self.db.run("INSERT OR IGNORE INTO battery_serials (sn, serial) VALUES (?, ?)", inv.sn, serial)
+        if inv.registered:
+            self.db.run("INSERT OR IGNORE INTO battery_serials (sn, serial) VALUES (?, ?)", inv.sn, serial)
 
     def save_meta(self, inv: Inverter) -> None:
-        self.db.run("UPDATE inverters SET name = ?, bms_sn = ? WHERE sn = ?", inv.name, inv.bms_sn, inv.sn)
+        if inv.registered:
+            self.db.run("UPDATE inverters SET name = ?, bms_sn = ? WHERE sn = ?", inv.name, inv.bms_sn, inv.sn)
 
     # -- history ----------------------------------------------------------
 
@@ -461,8 +494,8 @@ class Hub:
             self.save_meta(inv)
         bucket, means = inv.take_bucket()
         u_max, stats = inv.take_stats()
-        if bucket is None:
-            return
+        if bucket is None or not inv.registered:
+            return  # values of an unregistered inverter are only shown live
         columns = ", ".join(SAMPLE_FIELDS)
         marks = ", ".join("?" * (len(SAMPLE_FIELDS) + 3))
         self.db.run(

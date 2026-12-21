@@ -307,11 +307,13 @@
     "pair_approve": "Approve",
     "pair_reject": "Reject",
     "pair_owned": "Already seen by: {names}",
-    "first_seen": "first seen: {ago}"
+    "first_seen": "first seen: {ago}",
+    "unregistered": "not registered",
+    "unregistered_help": "Connected, but not assigned to an account yet. ReCT stores its data only from the assignment on; the history import fetches older data."
   },
   "legal": {
     "title": "Legal notice and privacy policy",
-    "help": "Shown as links at the bottom of every page, also before sign-in. Enter either a link to an external page or the text as HTML. A link wins over HTML; leave both empty to hide the entry. Scripts in the HTML do not run.",
+    "help": "Shown as links at the bottom of every page, also before sign-in. Enter either a link to an external page or the text as HTML. A link wins over HTML; leave both empty to hide the entry. Only text markup of the HTML is kept (headings, paragraphs, lists, tables, links); scripts, styles, images and forms are dropped.",
     "imprint": "Legal notice",
     "privacy": "Privacy policy",
     "url": "Link to an external page",

@@ -35,9 +35,10 @@ CREATE TABLE IF NOT EXISTS inverters (
 );
 
 -- A user asks for a system; an admin approves (web.py pair / admin_pair_requests).
+-- No foreign key to inverters: a system is only stored once the request is approved.
 CREATE TABLE IF NOT EXISTS pair_requests (
     user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    sn         TEXT    NOT NULL REFERENCES inverters(sn) ON DELETE CASCADE,
+    sn         TEXT    NOT NULL,
     created_at INTEGER NOT NULL,
     PRIMARY KEY (user_id, sn)
 ) WITHOUT ROWID;
@@ -270,6 +271,12 @@ class Database:
         for column in ("warn_iso", "warn_string", "report_month", "report_year"):
             if column not in pref_columns:
                 self.run(f"ALTER TABLE notify_prefs ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0")
+        # pair_requests first referenced inverters; requests are now made before a system is stored.
+        if any(r["table"] == "inverters" for r in self.q("PRAGMA foreign_key_list(pair_requests)")):
+            self.run("ALTER TABLE pair_requests RENAME TO pair_requests_old")
+            self.conn.executescript(SCHEMA)
+            self.run("INSERT OR IGNORE INTO pair_requests SELECT user_id, sn, created_at FROM pair_requests_old")
+            self.run("DROP TABLE pair_requests_old")
         # battery_serials was added later; seed it from the BMS serials known so far.
         self.run(
             "INSERT OR IGNORE INTO battery_serials (sn, serial) "

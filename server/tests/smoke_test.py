@@ -129,9 +129,18 @@ async def main():
     inv.update("net.slave_data", SLAVE_RAW)
     check(inv.faults() == [{"field": 2, "bit": 0, "code": 64}, {"field": 2, "bit": 3, "code": 67}], f"faults {inv.faults()}")
 
-    # history: two ticks in one bucket, then flush
+    # an unknown inverter lives in memory only: nothing is stored until it is registered
     now = 1_765_900_000.0
     inv.last_seen = now
+    inv.accumulate(now)
+    hub.flush(inv)
+    stored = [db.one(f"SELECT COUNT(*) AS n FROM {t} WHERE sn = ?", inv.sn)["n"]
+              for t in ("inverters", "battery_serials", "samples", "daily", "daily_stats")]
+    check(not inv.registered and stored == [0] * 5, f"unregistered inverter not stored {stored}")
+    hub.register(inv.sn)
+    check(db.one("SELECT COUNT(*) AS n FROM battery_serials WHERE sn = ?", inv.sn)["n"] > 0, "register stores the battery serials")
+
+    # history: two ticks in one bucket, then flush
     inv.accumulate(now)
     inv.accumulate(now + 10)
     hub.flush(inv)
@@ -270,8 +279,13 @@ async def main():
             reqs = await (await client.get("/api/admin/pair-requests")).json()
             check([(q["username"], q["sn"]) for q in reqs] == [("papa", "0000A000000007")], f"admin lists requests {reqs}")
             uid = reqs[0]["user_id"]
+            lst = await (await client.get("/api/admin/inverters")).json()
+            check(next(i for i in lst if i["sn"] == "0000A000000007")["registered"] is False and
+                  db.one("SELECT 1 FROM inverters WHERE sn = '0000A000000007'") is None, "requested system not stored yet")
             r = await client.post(f"/api/admin/pair-requests/{uid}/0000A000000007", json={})
             check(r.status == 200, "admin approves")
+            check(hub.get("0000A000000007").registered and db.one("SELECT 1 FROM inverters WHERE sn = '0000A000000007'"),
+                  "approval stores the system")
             me = await (await papa_client.get("/api/me")).json()
             check([i["sn"] for i in me["inverters"]] == ["0000A000000007"] and me["pair_requests"] == [], "approved: linked")
             r = await client.post(f"/api/admin/pair-requests/{uid}/0000A000000007", json={})
@@ -413,6 +427,26 @@ async def main():
     from rect import history as history_mod
     future = struct.pack(">I", 1) + struct.pack(">If", 4_000_000_000, 1.0) + struct.pack(">If", 1_700_000_000, 2.0)
     check(history_mod.decode_log(future) == {1_700_000_000: 2.0}, "log timestamps from the future dropped")
+
+    # at most MAX_UNREGISTERED unknown inverters in memory
+    saved, live.MAX_UNREGISTERED = live.MAX_UNREGISTERED, len(hub.unregistered())
+    try:
+        check(hub.attach("0000A000000099", "127.0.0.9") is None and hub.get("0000A000000099") is None,
+              "unknown inverters beyond the limit refused")
+    finally:
+        live.MAX_UNREGISTERED = saved
+
+    # pair_requests of the first version referenced inverters; the migration drops that
+    import sqlite3 as _sq
+    fk_path = os.path.join(tmp, "fk.db")
+    c = _sq.connect(fk_path)
+    c.execute("CREATE TABLE inverters (sn TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', bms_sn TEXT NOT NULL DEFAULT '', first_seen INTEGER NOT NULL, last_seen INTEGER NOT NULL)")
+    c.execute("CREATE TABLE users (id INTEGER PRIMARY KEY)")
+    c.execute("CREATE TABLE pair_requests (user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, sn TEXT NOT NULL REFERENCES inverters(sn) ON DELETE CASCADE, created_at INTEGER NOT NULL, PRIMARY KEY (user_id, sn)) WITHOUT ROWID")
+    c.commit(); c.close()
+    fk_db = Database(fk_path)
+    check(not [r for r in fk_db.q("PRAGMA foreign_key_list(pair_requests)") if r["table"] == "inverters"],
+          "pair_requests no longer references inverters")
 
     # migration seeds battery_serials from bms_sn of an old database
     import sqlite3
@@ -966,6 +1000,8 @@ async def main():
         return w, asyncio.create_task(fake_inverter(r, w))
 
     w9, responder = await connect_fake()
+    await asyncio.sleep(0.2)
+    hub.register(sn9)  # as when an admin assigns it
     await asyncio.sleep(0.5)
     # ReCT records since yesterday; the day before yesterday holds one value of an earlier, incomplete import
     db.run("UPDATE inverters SET first_seen = ? WHERE sn = ?", d1_start, sn9)
@@ -1071,6 +1107,7 @@ async def main():
     from datetime import timedelta as _td
     import time as _t
     inv5 = hub.attach("0000A000000005", "test")
+    hub.register(inv5.sn)
     for name, value in {
         "power_mng.n_batteries": 1, "dc_conv.dc_conv_struct[0].p_dc_lp": 4000.0, "dc_conv.dc_conv_struct[1].p_dc_lp": 2000.0,
         "g_sync.p_ac_grid_sum_lp": -6000.0, "g_sync.p_ac_load_sum_lp": 500.0, "battery.soh": 0.95, "battery.cycles": 300.0,

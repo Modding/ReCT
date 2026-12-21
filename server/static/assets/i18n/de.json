@@ -307,11 +307,13 @@
     "pair_approve": "Bestätigen",
     "pair_reject": "Ablehnen",
     "pair_owned": "Sehen schon: {names}",
-    "first_seen": "zuerst gesehen: {ago}"
+    "first_seen": "zuerst gesehen: {ago}",
+    "unregistered": "nicht angelegt",
+    "unregistered_help": "Verbunden, aber noch keinem Konto zugewiesen. ReCT speichert ihre Daten erst ab der Zuweisung; ältere holt der Historie-Import."
   },
   "legal": {
     "title": "Impressum und Datenschutz",
-    "help": "Erscheinen als Links unten auf jeder Seite, auch vor der Anmeldung. Trage entweder einen Link zu einer externen Seite ein oder den Text als HTML. Ein Link hat Vorrang vor HTML; beides leer blendet den Eintrag aus. Skripte im HTML werden nicht ausgeführt.",
+    "help": "Erscheinen als Links unten auf jeder Seite, auch vor der Anmeldung. Trage entweder einen Link zu einer externen Seite ein oder den Text als HTML. Ein Link hat Vorrang vor HTML; beides leer blendet den Eintrag aus. Vom HTML bleibt nur Textauszeichnung (Überschriften, Absätze, Listen, Tabellen, Links); Skripte, Stile, Bilder und Formulare fallen weg.",
     "imprint": "Impressum",
     "privacy": "Datenschutz",
     "url": "Link zu einer externen Seite",

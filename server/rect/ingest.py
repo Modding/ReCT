@@ -292,8 +292,12 @@ class Connection:
                 return
             other.closed = "replaced by a new connection"  # the inverter reconnected; the old socket is stale
             other.writer.transport.abort()
-        self.inverter = self.hub.attach(sn, self.peer)
-        self.inverter.connection = self
+        inv = self.hub.attach(sn, self.peer)
+        if inv is None:  # too many unknown inverters at once
+            self.closed = "too many unregistered inverters"
+            return
+        self.inverter = inv
+        inv.connection = self
         for name, pending_value in self.pending.items():
             self.inverter.update(name, pending_value)
         self.pending.clear()
