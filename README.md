@@ -88,6 +88,9 @@ The tool shows the current values, asks before writing and saves the old values 
 `rect-backup-<serial>-<time>.json`. It writes only `wifi.server_ip`, `wifi.server_port` and
 `wifi.connect_to_server` and reads them back afterwards.
 
+For master/slave systems, `tools/slave_history.py` reads the stored history of a slave for
+upload to ReCT; see the operator guide (Slave history).
+
 **Then, without fail:** open the network settings of the inverter in the manufacturer's app
 and save them once without changes (the app reports writing and flashing). Only then are
 the values permanent; otherwise the old address returns after a restart. A few minutes

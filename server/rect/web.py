@@ -18,7 +18,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-from . import access, apikeys, auth, brand, config, economics, export, history, notify
+from . import access, apikeys, auth, brand, config, economics, export, history, notify, slave_history
 from .db import Database
 from .live import BUCKET_S, DAILY_FIELDS, SAMPLE_FIELDS, SN_RE, Hub, Inverter, day_bounds
 
@@ -941,6 +941,7 @@ async def admin_inverters(request: web.Request) -> web.Response:
             "last_seen": int(inv.last_seen),
             "users": users.get(inv.sn, []),
             "history": history.state(hub, inv.sn),
+            "has_slaves": inv.has_slaves,
         })
     return web.json_response(out)
 
@@ -952,6 +953,25 @@ async def admin_history_import(request: web.Request) -> web.Response:
         raise ApiError(404, "inverter_not_found")
     history.request(hub, sn)
     return web.json_response(history.state(hub, sn))
+
+
+async def admin_slave_history(request: web.Request) -> web.Response:
+    """Adds the history of a slave, read by tools/slave_history.py, to its master."""
+    require_admin(request)
+    hub, sn = request.app[HUB], request.match_info["sn"]
+    inv = hub.get(sn)
+    if inv is None:
+        raise ApiError(404, "inverter_not_found")
+    try:
+        slave, minutes, days = slave_history.parse(await read_json(request))
+    except slave_history.InvalidFile:
+        raise ApiError(400, "invalid_file") from None
+    if not inv.has_slaves:
+        raise ApiError(400, "no_slaves")
+    if slave == sn or (inv.slaves and slave not in inv.slaves):
+        raise ApiError(400, "not_a_slave")
+    result = await slave_history.merge(hub, sn, slave, minutes, days)
+    return web.json_response({"slave": slave, **result})
 
 
 async def admin_link(request: web.Request) -> web.Response:
@@ -1177,6 +1197,7 @@ def make_app(
     r.add_post(r"/api/admin/users/{user_id:\d+}/password", admin_reset_password)
     r.add_get("/api/admin/inverters", admin_inverters)
     r.add_post("/api/admin/inverters/{sn}/history", admin_history_import)
+    r.add_post("/api/admin/inverters/{sn}/slave-history", admin_slave_history)
     r.add_post("/api/admin/links", admin_link)
     r.add_delete(r"/api/admin/links/{user_id:\d+}/{sn}", admin_unlink)
     r.add_get("/api/admin/legal", admin_get_legal)

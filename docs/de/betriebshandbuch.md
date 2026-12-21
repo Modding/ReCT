@@ -221,11 +221,35 @@ Dort ergänzt ein neuer Import fehlende Werte.
   eine der `logger.*_log_ts`-IDs. Das wählt aus, was gelesen wird, und ändert keine
   Einstellung. An andere IDs schickt ReCT keine WRITE-Befehle; der Code lehnt sie ab.
 - Die Logs kennen nur den Wechselrichter, der antwortet. Bei Master/Slave-Anlagen fehlen in
-  importierten Tagen PV und Batterie der Slaves; der Hausverbrauch ist trotzdem vollständig.
+  importierten Tagen PV und Batterie der Slaves, bis du ihre Historie hochlädst (siehe
+  Slave-Historie); der Hausverbrauch ist trotzdem vollständig.
 - Tages-Logs haben keine Batteriewerte, und ihre Tage sind UTC-Tage. Ein importierter Tag
   kann deshalb um ein bis zwei Stunden gegen den lokalen Tag verschoben sein. Tage im Bereich
   des 5-Minuten-Logs rechnet ReCT aus den 5-Minuten-Werten.
 - Der erste Import liest einige hundert kleine Antworten, verteilt über mehrere Verbindungen.
+
+**Slave-Historie.** Der Master reicht von seinen Slaves nur kleine Log-Antworten weiter. Über
+die Portal-Verbindung kann ReCT ihre Logs deshalb nicht lesen. `tools/slave_history.py` liest
+sie direkt am Slave. Es läuft einmal auf einem Rechner im selben Netz wie der Slave (Windows,
+macOS oder Linux, Python 3.9 oder neuer) und braucht einige Minuten:
+
+```sh
+pip install -r tools/requirements.txt
+python tools/slave_history.py 192.168.1.51
+```
+
+Es schreibt `rect-slave-history-<Seriennummer>.json`. Diese Datei lädst du mit
+„Slave-Historie hochladen“ unter dem Master hoch (erscheint bei Anlagen mit Slaves; der Master
+muss verbunden sein). Führe vorher den Historie-Import des Masters aus: Der Upload ergänzt den
+Slave nur in importierten Tagen, nie in Tagen, die ReCT aufgezeichnet hat; dort sind die Slaves
+schon enthalten.
+
+- 5-Minuten-Werte: PV- und Batterieleistung des Slaves kommen dazu, der SOC wird der
+  Mittelwert der Geräte. Tage mit nur Tageswerten bekommen die PV-Energie des Slaves.
+- Jeder Slave wird pro Tag einmal ergänzt: Dieselbe Datei erneut hochladen ändert nichts. Bei
+  mehreren Slaves das Werkzeug pro Slave einmal ausführen und hochladen.
+- Wie der Import liest das Werkzeug Logs mit WRITE-Befehlen, die nur einen Zeitstempel tragen,
+  an die `logger.*_log_ts`-IDs; es ändert keine Einstellung.
 
 **API-Zugriff.**
 

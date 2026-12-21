@@ -215,11 +215,34 @@ the inverter first connected to ReCT: a new import completes missing values ther
   `logger.*_log_ts` ids. That selects what to read and changes no setting. ReCT sends WRITE
   frames to no other id; the code refuses any other id.
 - The logs know only the inverter that answers. In master/slave systems imported days lack the
-  PV and battery of the slaves; house consumption is still complete.
+  PV and battery of the slaves until you upload their history (see Slave history); house
+  consumption is still complete.
 - Day logs have no battery figures, and their days are UTC days, so an imported day may be
   shifted by one or two hours against the local day. Days within the 5-minute log are
   computed from the 5-minute values.
 - The first import reads a few hundred small answers, spread over several connections.
+
+**Slave history.** The master passes on only small log answers of its slaves, so ReCT cannot
+read their logs over the portal connection. `tools/slave_history.py` reads them directly from
+the slave. Run it once on a computer in the same network as the slave (Windows, macOS or
+Linux, Python 3.9 or newer); it takes a few minutes:
+
+```sh
+pip install -r tools/requirements.txt
+python tools/slave_history.py 192.168.1.51
+```
+
+It writes `rect-slave-history-<serial>.json`. Upload the file with "Upload slave history"
+below the master (shown for systems with slaves; the master must be connected). Run the
+history import of the master first: the upload adds the slave only to imported days, never to
+days ReCT recorded, which contain the slaves already.
+
+- 5-minute values: the slave's PV power and battery power are added, the SOC becomes the mean
+  of the devices. Days with only day totals get the slave's PV energy.
+- Every slave is added once per day: uploading the same file again changes nothing. For
+  several slaves, run the tool and upload once per slave.
+- Like the import, the tool reads logs with WRITE frames that carry only a timestamp, to the
+  `logger.*_log_ts` ids; it changes no setting.
 
 **API access.**
 

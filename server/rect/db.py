@@ -91,6 +91,14 @@ CREATE TABLE IF NOT EXISTS history_days (
     PRIMARY KEY (sn, day)
 ) WITHOUT ROWID;
 
+-- Days to which the history of a slave was added (slave_history.py), once per slave.
+CREATE TABLE IF NOT EXISTS slave_history_days (
+    sn       TEXT NOT NULL REFERENCES inverters(sn) ON DELETE CASCADE,
+    slave_sn TEXT NOT NULL,
+    day      TEXT NOT NULL,
+    PRIMARY KEY (sn, slave_sn, day)
+) WITHOUT ROWID;
+
 -- Instance settings edited by the admin, e.g. the legal pages.
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,

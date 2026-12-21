@@ -911,6 +911,45 @@ async def main():
     responder.cancel()
     w9.close()
 
+    # slave history: the file of tools/slave_history.py, uploaded by an admin, completes imported days only
+    inv9 = hub.get(sn9)
+    inv9.update("net.slave_data", slave_record(0x11111111, "TEST SLAVE 9", 0.0, 0.0, 0.5, "2.3.5689", "0000A000000010"))
+    stamps = list(range(d3_start + 300, d1_end + 1, 300))
+    slave_file = {
+        "format": "rect-slave-history", "version": 1, "sn": "0000A000000010", "name": "TEST SLAVE 9",
+        "minutes": {"step": 300, "start": stamps[0], "pv1": [300.0] * len(stamps), "pv2": [0.0] * len(stamps),
+                    "battery": [-100.0] * len(stamps), "soc": [0.3] * len(stamps)},
+        "days": {"pv1": {old_day: 4000.0}, "pv2": {old_day: 0.0}},
+    }
+    url = f"/api/admin/inverters/{sn9}/slave-history"
+    async with TestClient(TestServer(make_app(db, hub))) as admin:
+        await admin.post("/api/login", json={"username": "admin", "password": "adminpass1"})
+        lst = await (await admin.get("/api/admin/inverters")).json()
+        check(next(i for i in lst if i["sn"] == sn9)["has_slaves"], "admin list shows slaves")
+        r = await admin.post(url, json=slave_file)
+        res = await r.json()
+        check(r.status == 200 and res["slave"] == "0000A000000010" and res["days"] == 2 and res["day_totals"] == 1
+              and res["samples"] == count(d2_start, d2_end) + count(d3_start, d3_end), f"slave history added {res}")
+        row = db.one("SELECT * FROM samples WHERE sn = ? AND ts = ?", sn9, d2_start + 3600)
+        check(row["pv_slave"] == 300 and row["bat_in"] == 100 and row["bat_out"] == 200 and abs(row["soc"] - 40) < 1e-9,
+              f"slave values added to an imported day {dict(row)}")
+        check(db.one("SELECT pv_slave FROM samples WHERE sn = ? AND ts = ?", sn9, d1_start + 3600)["pv_slave"] is None,
+              "recorded day untouched by the slave history")
+        check(abs(db.one("SELECT pv_wh FROM daily WHERE sn = ? AND day = ?", sn9, d2.isoformat())["pv_wh"] - 900 * 24) < 50,
+              "day total includes the slave")
+        check(db.one("SELECT pv_wh FROM daily WHERE sn = ? AND day = ?", sn9, old_day)["pv_wh"] == 9000,
+              "slave day total added to a day-only day")
+        res = await (await admin.post(url, json=slave_file)).json()
+        check(res["samples"] == 0 and res["days"] == 0 and res["day_totals"] == 0
+              and db.one("SELECT pv_slave FROM samples WHERE sn = ? AND ts = ?", sn9, d2_start + 3600)["pv_slave"] == 300,
+              f"second upload changes nothing {res}")
+        r = await admin.post(url, json={**slave_file, "sn": "0000A000000011"})
+        check(r.status == 400 and (await r.json())["error"] == "not_a_slave", "file of another inverter refused")
+        r = await admin.post(url, json={**slave_file, "minutes": {**slave_file["minutes"], "pv1": ["x"]}})
+        check(r.status == 400 and (await r.json())["error"] == "invalid_file", "invalid file refused")
+        async with TestClient(TestServer(make_app(db, hub))) as anon:
+            check((await anon.post(url, json=slave_file)).status in (401, 403), "slave history needs admin")
+
     # language files: same keys everywhere, every API error code translated
     import re
     i18n = Path(__file__).resolve().parent.parent / "static" / "assets" / "i18n"

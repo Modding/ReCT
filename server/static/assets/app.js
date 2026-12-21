@@ -1353,7 +1353,8 @@ async function renderAdmin() {
                 <td><small>${esc(i.users.join(", ") || "–")}</small></td>
               </tr>
               <tr><td colspan="3"><small class="muted">${historyStatus(i.history, now)}</small>
-                ${i.history.running || i.history.requested ? "" : `<button class="btn small" data-action="history-import" data-sn="${esc(i.sn)}">${t("history_import.start")}</button>`}</td></tr>`
+                ${i.history.running || i.history.requested ? "" : `<button class="btn small" data-action="history-import" data-sn="${esc(i.sn)}">${t("history_import.start")}</button>`}
+                ${i.has_slaves ? `<label class="btn small">${t("history_import.slave_upload")}<input type="file" accept=".json,application/json" data-change="slave-history" data-sn="${esc(i.sn)}" hidden></label>` : ""}</td></tr>`
             )
             .join("")}</table>`
         : `<p class="muted">${t("admin.none_connected")}</p>`}
@@ -1773,6 +1774,25 @@ document.addEventListener("change", (event) => {
       .then((res) => {
         toast(t("economics.csv_done", { n: F0.format(res.rows) }));
         return renderEconomics();
+      })
+      .catch((err) => toast(err.message));
+  } else if (el.dataset.change === "slave-history" && el.files.length) {
+    const file = el.files[0];
+    el.value = "";
+    file
+      .text()
+      .then((content) => {
+        let body;
+        try {
+          body = JSON.parse(content);
+        } catch {
+          throw new Error(t("errors.invalid_file"));
+        }
+        return api(`/api/admin/inverters/${encodeURIComponent(el.dataset.sn)}/slave-history`, { method: "POST", body });
+      })
+      .then((res) => {
+        toast(t("history_import.slave_done", { slave: res.slave, samples: F0.format(res.samples), days: F0.format(res.days), day_totals: F0.format(res.day_totals) }));
+        return refreshAfterAdminChange();
       })
       .catch((err) => toast(err.message));
   } else if (el.dataset.change === "day" && el.value) {

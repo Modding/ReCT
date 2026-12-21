@@ -89,6 +89,9 @@ Das Tool zeigt die aktuellen Werte, fragt vor dem Schreiben nach und sichert die
 in einer Datei `rect-backup-<Seriennummer>-<Zeit>.json`. Es schreibt ausschließlich
 `wifi.server_ip`, `wifi.server_port` und `wifi.connect_to_server` und liest sie danach zurück.
 
+Für Master/Slave-Anlagen liest `tools/slave_history.py` die gespeicherte Historie eines Slaves
+zum Hochladen in ReCT; siehe Betriebshandbuch (Slave-Historie).
+
 **Danach unbedingt:** In der Hersteller-App die Netzwerkeinstellungen des Wechselrichters
 öffnen und einmal unverändert speichern (die App meldet Schreiben und Flashen). Erst dann
 sind die Werte dauerhaft; sonst kehrt nach einem Neustart die alte Adresse zurück. Wenige

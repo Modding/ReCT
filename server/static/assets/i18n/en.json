@@ -416,7 +416,9 @@
     "waiting": "Import requested; it starts automatically while the inverter is connected.",
     "never": "History not imported yet.",
     "done": "History import: {samples} 5-minute values and {days} days added, last run {ago}.",
-    "confirm": "Fill past days without any data from the inverter's own logs? Recorded days stay unchanged. In master/slave systems imported days lack the slaves' PV and battery."
+    "confirm": "Fill past days without any data from the inverter's own logs? Recorded days stay unchanged. In master/slave systems imported days lack the slaves' PV and battery; “Upload slave history” adds them afterwards.",
+    "slave_upload": "Upload slave history",
+    "slave_done": "Slave {slave}: {samples} 5-minute values on {days} days and {day_totals} day totals added."
   },
   "errors": {
     "unknown": "Error {status}",
@@ -473,7 +475,10 @@
     "brand_contrast_accent": "The accent colour has too little contrast: white text on it or the accent on the cards would be hard to read.",
     "brand_logo_invalid": "The logo must be a PNG, JPEG or WebP image.",
     "brand_logo_size": "The logo must be between 128 and 4000 pixels wide and high.",
-    "brand_logo_too_large": "The logo file may be at most 3 MB."
+    "brand_logo_too_large": "The logo file may be at most 3 MB.",
+    "invalid_file": "The file is not a slave history from ReCT",
+    "no_slaves": "This system has no slave (or is not connected right now)",
+    "not_a_slave": "This inverter is not a slave of this system"
   },
   "faults": {
     "label": "Fault {code}: {text}",

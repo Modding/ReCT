@@ -416,7 +416,9 @@
     "waiting": "Import angefordert, er startet automatisch, solange der Wechselrichter verbunden ist.",
     "never": "Historie noch nicht importiert.",
     "done": "Historie: {samples} 5-Minuten-Werte und {days} Tage ergänzt, zuletzt {ago}.",
-    "confirm": "Vergangene Tage ohne Daten aus den Logs des Wechselrichters füllen? Aufgezeichnete Tage bleiben unverändert. Bei Master/Slave-Anlagen fehlen in importierten Tagen PV und Batterie der Slaves."
+    "confirm": "Vergangene Tage ohne Daten aus den Logs des Wechselrichters füllen? Aufgezeichnete Tage bleiben unverändert. Bei Master/Slave-Anlagen fehlen in importierten Tagen PV und Batterie der Slaves; die ergänzt danach „Slave-Historie hochladen“.",
+    "slave_upload": "Slave-Historie hochladen",
+    "slave_done": "Slave {slave}: {samples} 5-Minuten-Werte an {days} Tagen und {day_totals} Tageswerte ergänzt."
   },
   "errors": {
     "unknown": "Fehler {status}",
@@ -473,7 +475,10 @@
     "brand_contrast_accent": "Die Akzentfarbe hat zu wenig Kontrast: Weißer Text darauf oder die Farbe auf den Karten wäre schwer lesbar.",
     "brand_logo_invalid": "Das Logo muss ein PNG-, JPEG- oder WebP-Bild sein.",
     "brand_logo_size": "Das Logo muss zwischen 128 und 4000 Pixel breit und hoch sein.",
-    "brand_logo_too_large": "Die Logo-Datei darf höchstens 3 MB groß sein."
+    "brand_logo_too_large": "Die Logo-Datei darf höchstens 3 MB groß sein.",
+    "invalid_file": "Die Datei ist keine Slave-Historie von ReCT",
+    "no_slaves": "Diese Anlage hat keinen Slave (oder ist gerade nicht verbunden)",
+    "not_a_slave": "Dieser Wechselrichter ist kein Slave dieser Anlage"
   },
   "faults": {
     "label": "Fehler {code}: {text}",
