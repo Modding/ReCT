@@ -411,9 +411,9 @@
   },
   "history_import": {
     "start": "Import history",
-    "queued": "Import starts at the next connection of the inverter (within 5 minutes).",
+    "queued": "Import requested. It starts in about a minute while the inverter is connected.",
     "running": "History import running …",
-    "waiting": "History import waits for the next connection of the inverter.",
+    "waiting": "Import requested; it starts automatically while the inverter is connected.",
     "never": "History not imported yet.",
     "done": "History import: {samples} 5-minute values and {days} days added, last run {ago}.",
     "confirm": "Fill past days without any data from the inverter's own logs? Recorded days stay unchanged. In master/slave systems imported days lack the slaves' PV and battery."

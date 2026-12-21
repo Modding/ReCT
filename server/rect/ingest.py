@@ -71,9 +71,15 @@ class Connection:
     def name(self) -> str:
         return self.inverter.sn if self.inverter else self.peer
 
+    def start_import(self) -> None:
+        """Starts the history import when an admin asked for it, also on a long-open connection."""
+        if self.inverter and (self.importer is None or self.importer.done()) and history.requested(self.hub, self.inverter.sn):
+            self.importer = asyncio.create_task(history.run(self.read_log, self.hub, self.inverter))
+
     async def poll(self) -> None:
         try:
             while True:
+                self.start_import()
                 self.writer.write(POLL_REQUEST)
                 await self.writer.drain()
                 await asyncio.sleep(POLL_INTERVAL_S)
@@ -174,4 +180,4 @@ class Connection:
         for name, pending_value in self.pending.items():
             self.inverter.update(name, pending_value)
         self.pending.clear()
-        self.importer = asyncio.create_task(history.run(self.read_log, self.hub, self.inverter))
+        self.start_import()

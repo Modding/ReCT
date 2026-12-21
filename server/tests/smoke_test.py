@@ -716,9 +716,11 @@ async def main():
     import time as _time
     from datetime import timedelta as _td
     from rctclient.frame import ReceiveFrame as _RF
-    from rect import history
+    from rect import history, ingest
     history.START_DELAY_S = 0
     history.REQUEST_PAUSE_S = 0
+    history.REQUEST_TIMEOUT_S = 0.3
+    ingest.POLL_INTERVAL_S = 0.2
     try:
         history.log_request(REGISTRY.get_by_name("wifi.server_ip").object_id, 0)
         check(False, "log requests only to log ids")
@@ -742,6 +744,7 @@ async def main():
     db.run("INSERT INTO samples (sn, ts, pv1) VALUES (?, ?, 111.0)", sn9, d1_start + 3600)
     hub.update_daily(sn9, d1)
     seen = []
+    dropped = []  # the first answer of one log is lost, like on the real inverter now and then
 
     def log_answer(name: str, until: int) -> bytes:
         kind, key = name.split(".")[1].split("_", 1)
@@ -768,6 +771,11 @@ async def main():
                     if fr.command == Command.WRITE and fr.id in history.ALLOWED_IDS:
                         until = struct.unpack(">i", bytes(fr.data))[0]
                         name = REGISTRY.get_by_id(fr.id).name
+                        if name == "logger.minutes_eext_log_ts" and not dropped:
+                            dropped.append(until)
+                            fr = _RF()
+                            buf = buf[used:]
+                            continue
                         w.write(make_frame(Command.LONG_RESPONSE, fr.id, log_answer(name, until)))
                     fr = _RF()
                 buf = buf[used:]
@@ -784,8 +792,6 @@ async def main():
     await asyncio.sleep(0.5)
     check(not any(c == Command.WRITE for c, _ in seen) and not history.state(hub, sn9)["last_done"],
           "no import without an admin request")
-    responder.cancel()
-    w9.close()
     async with TestClient(TestServer(make_app(db, hub))) as admin:
         await admin.post("/api/login", json={"username": "admin", "password": "adminpass1"})
         r = await admin.post(f"/api/admin/inverters/{sn9}/history", json={})
@@ -795,8 +801,7 @@ async def main():
         check((await admin.post("/api/admin/inverters/0000X/history", json={})).status == 404, "import of unknown inverter refused")
         async with TestClient(TestServer(make_app(db, hub))) as anon:
             check((await anon.post(f"/api/admin/inverters/{sn9}/history", json={})).status in (401, 403), "import needs admin")
-    w9, responder = await connect_fake()
-    for _ in range(200):
+    for _ in range(200):  # same connection: the inverter keeps it open while ReCT polls
         await asyncio.sleep(0.1)
         if history.state(hub, sn9)["last_done"]:
             break
@@ -805,6 +810,9 @@ async def main():
     writes = [i for c, i in seen if c == Command.WRITE]
     check(writes and all(i in history.ALLOWED_IDS for i in writes) and all(c in (Command.READ, Command.WRITE) for c, _ in seen),
           "only READ and log requests sent")
+    eext = REGISTRY.get_by_name("logger.minutes_eext_log_ts").object_id
+    check(dropped and sum(1 for c, i in seen if i == eext) > 1 and not history.retry_at.get(sn9),
+          "import started on the open connection, lost answer asked again")
 
     def count(start, end):
         return db.one("SELECT COUNT(*) AS n FROM samples WHERE sn = ? AND ts >= ? AND ts < ?", sn9, start, end)["n"]

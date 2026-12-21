@@ -206,9 +206,10 @@ letzten Daten und den Benutzern, die sie sehen.
 
 **Historie-Import.** Der Wechselrichter führt eigene Logs: 5-Minuten-Werte für etwa die
 letzten ein bis drei Monate und Tageswerte deutlich weiter zurück. Den Import startet nur
-ein Admin, mit „Historie importieren“ unter der Anlage. Er beginnt bei der nächsten Verbindung
-des Wechselrichters (innerhalb von 5 Minuten, dann noch etwa eine Minute) und läuft über
-weitere Verbindungen weiter, bis er fertig ist. Unter jeder Anlage steht, was ergänzt wurde.
+ein Admin, mit „Historie importieren“ unter der Anlage. Er beginnt etwa eine Minute später,
+solange der Wechselrichter verbunden ist. Antwortet der Wechselrichter nicht mehr, versucht
+ReCT es nach 5 Minuten und nach einem Neuverbinden erneut, bis der Import fertig ist. Unter
+jeder Anlage steht, was ergänzt wurde.
 
 ReCT füllt nur ganze vergangene Tage ohne jede Daten, etwa aus der Zeit vor ReCT. Ein Tag,
 den ReCT aufgezeichnet hat, auch nur teilweise, bleibt genau so; seine Lücken füllt ReCT

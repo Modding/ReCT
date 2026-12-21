@@ -202,9 +202,9 @@ the users who see them.
 
 **History import.** The inverter keeps logs of its own: 5-minute values for roughly the last
 one to three months and day totals much further back. Only an admin starts the import, with
-"Import history" below the system. It begins at the next connection of the inverter (within
-5 minutes, then about one more minute) and continues over further connections until it is
-complete. Below each system you see what was added.
+"Import history" below the system. It begins about a minute later while the inverter is
+connected. If the inverter stops answering, ReCT tries again after 5 minutes, and after a
+reconnect, until the import is complete. Below each system you see what was added.
 
 ReCT fills only whole past days without any data, for example before ReCT existed. A day ReCT
 recorded, even in part, stays exactly as it is; ReCT does not fill its gaps. The running day is

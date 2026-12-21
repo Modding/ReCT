@@ -411,9 +411,9 @@
   },
   "history_import": {
     "start": "Historie importieren",
-    "queued": "Import startet bei der nächsten Verbindung des Wechselrichters (innerhalb von 5 Minuten).",
+    "queued": "Import angefordert. Er startet in etwa einer Minute, wenn der Wechselrichter verbunden ist.",
     "running": "Historie wird importiert …",
-    "waiting": "Import wartet auf die nächste Verbindung des Wechselrichters.",
+    "waiting": "Import angefordert, er startet automatisch, solange der Wechselrichter verbunden ist.",
     "never": "Historie noch nicht importiert.",
     "done": "Historie: {samples} 5-Minuten-Werte und {days} Tage ergänzt, zuletzt {ago}.",
     "confirm": "Vergangene Tage ohne Daten aus den Logs des Wechselrichters füllen? Aufgezeichnete Tage bleiben unverändert. Bei Master/Slave-Anlagen fehlen in importierten Tagen PV und Batterie der Slaves."

@@ -59,6 +59,8 @@ ALLOWED_IDS = frozenset(LOG_IDS.values())
 
 START_DELAY_S = 60  # let the slave and battery values arrive first
 REQUEST_TIMEOUT_S = 15
+ATTEMPTS = 3  # per log request; the inverter now and then drops an answer
+RETRY_AFTER_S = 300  # after an interrupted import
 REQUEST_PAUSE_S = 0.3  # keep the load on the inverter low
 WINDOW_S = 12 * 3600  # one answer of a 5-minute log
 EMPTY_DAYS_STOP = 2  # the 5-minute log ends after this many days without entries
@@ -68,6 +70,7 @@ MAX_W = 100_000
 MAX_WH = 2_000_000
 
 running: dict[str, bool] = {}  # serial number -> import past its start delay
+retry_at: dict[str, float] = {}  # serial number -> monotonic time of the next try after an interruption
 
 ReadLog = Callable[[int, int], Awaitable[dict[int, float]]]
 
@@ -91,6 +94,16 @@ def decode_log(data: bytes) -> dict[int, float]:
     return out
 
 
+async def _read(read_log: ReadLog, object_id: int, ts: int) -> dict[int, float]:
+    for attempt in range(ATTEMPTS):
+        try:
+            return await read_log(object_id, ts)
+        except asyncio.TimeoutError:
+            if attempt == ATTEMPTS - 1:
+                raise
+    raise AssertionError("unreachable")
+
+
 def _bounded(value: float | None, limit: float) -> float | None:
     return value if value is not None and abs(value) <= limit else None
 
@@ -107,7 +120,7 @@ def state(hub: Hub, sn: str) -> dict:
 
 
 def request(hub: Hub, sn: str) -> None:
-    """Admin request: the import runs at the next connections until it is complete."""
+    """Admin request: the import runs on the inverter's connection until it is complete."""
     hub.db.run(
         "INSERT INTO history_import (sn, requested) VALUES (?, 1) ON CONFLICT(sn) DO UPDATE SET requested = 1",
         sn,
@@ -130,7 +143,7 @@ def has_data(hub: Hub, sn: str, day: date) -> bool:
 async def run(read_log: ReadLog, hub: Hub, inv: Inverter) -> None:
     """One import pass over an open connection of the inverter, if an admin asked for it."""
     sn = inv.sn
-    if sn in running or not requested(hub, sn):
+    if sn in running or time.monotonic() < retry_at.get(sn, 0) or not requested(hub, sn):
         return
     running[sn] = False
     log.info("history import for %s: starts in %d s", sn, START_DELAY_S)
@@ -142,9 +155,10 @@ async def run(read_log: ReadLog, hub: Hub, inv: Inverter) -> None:
         hub.db.run("UPDATE history_import SET requested = 0, last_done = ? WHERE sn = ?", int(time.time()), sn)
         log.info("history import for %s complete: %d 5-minute values, %d days", sn, samples, days)
     except (asyncio.TimeoutError, ConnectionError, OSError) as exc:
-        log.info("history import for %s interrupted (%s); continues at the next connection", sn, type(exc).__name__)
+        retry_at[sn] = time.monotonic() + RETRY_AFTER_S
+        log.info("history import for %s interrupted (%s); tries again in %d s", sn, type(exc).__name__, RETRY_AFTER_S)
     except asyncio.CancelledError:
-        log.info("history import for %s stopped: the connection ended; continues at the next connection", sn)
+        log.info("history import for %s stopped: the connection ended; continues when the inverter reconnects", sn)
         raise
     finally:
         running.pop(sn, None)
@@ -182,7 +196,7 @@ async def read_day(read_log: ReadLog, inv: Inverter, start: int, end: int) -> di
         entries: dict[int, float] = {}
         until = end
         while until > start:  # 12 hours per answer; a day is 23 to 25 hours
-            entries.update(await read_log(LOG_IDS[name], until))
+            entries.update(await _read(read_log, LOG_IDS[name], until))
             await asyncio.sleep(REQUEST_PAUSE_S)
             until -= WINDOW_S
         logs[key] = {ts: v for ts, v in entries.items() if start < ts <= end}
@@ -238,7 +252,7 @@ async def import_days(read_log: ReadLog, hub: Hub, inv: Inverter) -> int:
         log.info("history import for %s: reading %s", sn, name)
         ts = int(time.time())
         for _ in range(MAX_DAY_REQUESTS):
-            entries = await read_log(LOG_IDS[name], ts)
+            entries = await _read(read_log, LOG_IDS[name], ts)
             await asyncio.sleep(REQUEST_PAUSE_S)
             if not entries:
                 break
