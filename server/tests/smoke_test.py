@@ -142,6 +142,61 @@ async def main():
     check(daily is not None and abs(daily["house_wh"] - 700 / 12) < 1e-6, f"daily house_wh {daily['house_wh'] if daily else None}")
     inv.touch()
 
+    # real slave PV: after each push of a PV id by the master, ReCT asks the slave for the same id
+    from rect import ingest as ingest_mod
+    from rctclient.types import FrameType
+
+    async def plant_reads(seconds: float) -> list:
+        out, fr = [], ReceiveFrame()
+        try:
+            data = await asyncio.wait_for(client_reader.read(4096), seconds)
+        except asyncio.TimeoutError:
+            return out
+        buf = memoryview(data)
+        while buf:
+            used = fr.consume(buf)
+            if fr.complete():
+                if fr.command == Command.PLANT_READ:
+                    out.append((fr.id, fr.address))
+                fr = ReceiveFrame()
+            buf = buf[used:]
+        return out
+
+    slave_answers = {"dc_conv.dc_conv_struct[0].p_dc_lp": 500.0, "dc_conv.dc_conv_struct[1].p_dc_lp": 300.0}
+    asked = []
+    for name, slave_value in slave_answers.items():
+        info = REGISTRY.get_by_name(name)
+        writer.write(make_frame(Command.RESPONSE, info.object_id, encode_value(info.response_data_type, VALUES[name])))
+        await writer.drain()
+        reads = await plant_reads(2)
+        asked += reads
+        if reads:
+            writer.write(make_frame(Command.RESPONSE, info.object_id, encode_value(info.response_data_type, slave_value)))
+            await writer.drain()
+            await asyncio.sleep(0.2)
+    pv_ids = [REGISTRY.get_by_name(n).object_id for n in slave_answers]
+    check(asked == [(i, 0x12345678) for i in pv_ids], f"slave asked for its PV through the master {asked}")
+    m = inv.metrics()
+    check(abs(m["pv_slave"] - 800) < 0.01 and m["pv1"] == 710.0, f"real slave pv, master pv kept {m['pv_slave']} {m['pv1']}")
+    check(inv.devices()[1]["pv"] == 800 and "address" not in inv.devices()[1], "slave device with real pv")
+    # an answer that comes too late is the master's own next value
+    info = REGISTRY.get_by_name("dc_conv.dc_conv_struct[0].p_dc_lp")
+    saved, ingest_mod.PLANT_ANSWER_S = ingest_mod.PLANT_ANSWER_S, 0.1
+    try:
+        writer.write(make_frame(Command.RESPONSE, info.object_id, encode_value(info.response_data_type, 710.0)))
+        await writer.drain()
+        await plant_reads(2)
+        await asyncio.sleep(0.3)  # the slave does not answer
+        writer.write(make_frame(Command.RESPONSE, info.object_id, encode_value(info.response_data_type, 650.0)))
+        await writer.drain()
+        await asyncio.sleep(0.3)
+    finally:
+        ingest_mod.PLANT_ANSWER_S = saved
+    check(inv.metrics()["pv1"] == 650.0, "late answer goes to the master")
+    await plant_reads(1)  # the master's value triggered the next question
+    inv.slave_pv.clear()
+    inv.update("dc_conv.dc_conv_struct[0].p_dc_lp", 710.0)
+
     async with TestClient(TestServer(make_app(db, hub))) as client:
         r = await client.get("/")
         check(r.status == 200 and "Content-Security-Policy" in r.headers, "index served with CSP")

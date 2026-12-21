@@ -15,7 +15,9 @@ Master/slave systems: only the master connects. It reports the devices of the
 system in net.slave_data (not pushed, read on request, see ingest.py): one
 record per answer, alternating between the slaves and the master itself, so
 records are collected per serial number. The S0 value of the master is then the
-AC power of the slaves, not a separate generator.
+AC power of the slaves, not a separate generator. The PV power of each slave
+comes from plant READs through the master (see ingest.py); while none is
+fresh, it is estimated from the slave's record.
 """
 
 import asyncio
@@ -53,6 +55,8 @@ DAILY_FIELDS = ("pv_wh", "ext_wh", "house_wh", "import_wh", "export_wh", "charge
 
 SLAVE_DATA = "net.slave_data"
 SLAVE_RECORD_LEN = 108
+# Read from each slave through the master: its PV power per input.
+SLAVE_PV_NAMES = ("dc_conv.dc_conv_struct[0].p_dc_lp", "dc_conv.dc_conv_struct[1].p_dc_lp")
 
 
 def _cstr(raw: bytes) -> str:
@@ -63,10 +67,12 @@ def parse_slave_data(raw: bytes) -> list[dict]:
     """Decode net.slave_data of a master: 108-byte little-endian device records.
 
     Layout (reverse-engineered, checked against each device's own values):
-      0..3 net.id, 4..27 name, 28..31 AC power W, 32..35 battery power W
-      (> 0 discharging), 36..39 SOC 0..1, 64..79 serial number.
-    The record has no PV figure. PV is estimated as AC power minus battery
-    power; this misses the inverter's own losses (a few percent) and is 0 at night.
+      0..3 net.id (the address for plant frames), 4..27 name, 28..31 AC
+      power W, 32..35 battery power W (> 0 discharging), 36..39 SOC 0..1,
+      64..79 serial number.
+    The record has no PV figure. Until plant READs bring the real one, PV is
+    estimated as AC power minus battery power; this misses the inverter's own
+    losses (a few percent) and is 0 at night.
     """
     devices = []
     for i in range(len(raw) // SLAVE_RECORD_LEN):
@@ -75,6 +81,7 @@ def parse_slave_data(raw: bytes) -> list[dict]:
             continue
         ac, battery, soc = (clean(v) for v in struct.unpack_from("<fff", rec, 28))
         devices.append({
+            "address": int.from_bytes(rec[0:4], "little"),
             "sn": _cstr(rec[64:80]),
             "name": _cstr(rec[4:28]),
             "pv": None if ac is None else max(ac - (battery or 0.0), 0.0),
@@ -128,6 +135,7 @@ class Inverter:
         self.battery_serials = battery_serials or set()
         self.values: dict[str, tuple[object, float]] = {}
         self.slaves: dict[str, tuple[dict, float]] = {}  # serial number -> (record, received)
+        self.slave_pv: dict[str, dict[int, tuple[float, float]]] = {}  # serial number -> input -> (W, received)
         self.subscribers: set[asyncio.Queue] = set()
         self._notify_handle: asyncio.TimerHandle | None = None
         self.bucket: int | None = None
@@ -182,9 +190,24 @@ class Inverter:
     def online(self, now: float | None = None) -> bool:
         return bool(self.last_seen) and (now or time.time()) - self.last_seen < OFFLINE_S
 
+    def update_slave_pv(self, sn: str, index: int, value) -> None:
+        """PV power of one input of a slave, read through the master."""
+        value = clean(value)
+        if sn in self.slaves and isinstance(value, float):
+            self.slave_pv.setdefault(sn, {})[index] = (value, time.time())
+
     def fresh_slaves(self) -> list[dict]:
+        """Records of the slaves, with their real PV power where it is fresh."""
         now = time.time()
-        return [record for sn, (record, ts) in sorted(self.slaves.items()) if now - ts <= FRESH_S]
+        records = []
+        for sn, (record, ts) in sorted(self.slaves.items()):
+            if now - ts > FRESH_S:
+                continue
+            pvs = [w for w, at in self.slave_pv.get(sn, {}).values() if now - at <= FRESH_S]
+            if len(pvs) == len(SLAVE_PV_NAMES):
+                record = {**record, "pv": max(sum(pvs), 0.0)}
+            records.append(record)
+        return records
 
     @property
     def has_slaves(self) -> bool:
@@ -247,7 +270,7 @@ class Inverter:
             "battery": self.num("g_sync.p_acc_lp"),
             "soc": None if soc is None else soc * 100,
         }
-        return [master, *({**s, "role": "slave"} for s in slaves)]
+        return [master, *({k: v for k, v in s.items() if k != "address"} | {"role": "slave"} for s in slaves)]
 
     def faults(self) -> list[dict]:
         active = []

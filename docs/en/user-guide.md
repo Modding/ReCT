@@ -74,9 +74,9 @@ panels into the battery. The battery circle also shows the state of charge (SOC)
 "Updated … ago" shows the age of the last values.
 
 **Devices.** Only for systems with master and slave inverters: PV power, battery power and
-SOC per device. ↑ means the battery is charging, ↓ discharging. The master does not report
-the PV power of a slave; ReCT estimates it as the slave's AC power minus its battery power,
-which reads a few percent low.
+SOC per device. ↑ means the battery is charging, ↓ discharging. ReCT asks each slave for its
+PV power through the master. Without that answer, ReCT estimates it as the slave's AC power
+minus its battery power, which reads a few percent low.
 
 **Today.** Energy of the current day in kWh: generation, consumption, grid import, grid
 export, battery charged and discharged, and self-sufficiency (share of consumption that did
@@ -266,7 +266,7 @@ the operator allows the export for your account.
 "Download complete export" saves all your systems, the whole period and all resolutions in
 one ZIP file, in the format chosen above.
 
-Columns: `pv1_w`, `pv2_w` (PV strings of the master), `pv_slave_w` (estimated, see Devices), `ext_w` (external
+Columns: `pv1_w`, `pv2_w` (PV strings of the master), `pv_slave_w` (PV of the slaves, see Devices), `ext_w` (external
 generation), `house_w`, `grid_import_w`, `grid_export_w`, `battery_charge_w`,
 `battery_discharge_w`, `soc_percent`; for days and months the same with `_wh`. Times are
 local time; in CSV and JSON with the UTC offset, e.g. `2026-12-18T14:05:00+01:00`. A
