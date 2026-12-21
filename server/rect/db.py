@@ -34,6 +34,14 @@ CREATE TABLE IF NOT EXISTS inverters (
     last_seen  INTEGER NOT NULL
 );
 
+-- A user asks for a system; an admin approves (web.py pair / admin_pair_requests).
+CREATE TABLE IF NOT EXISTS pair_requests (
+    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    sn         TEXT    NOT NULL REFERENCES inverters(sn) ON DELETE CASCADE,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, sn)
+) WITHOUT ROWID;
+
 -- Every battery serial number (BMS and modules) an inverter has reported.
 -- The module order changes on restarts, so pairing checks membership only.
 CREATE TABLE IF NOT EXISTS battery_serials (

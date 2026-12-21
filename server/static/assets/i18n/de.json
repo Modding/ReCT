@@ -128,13 +128,18 @@
   },
   "pair": {
     "title": "Anlage hinzufügen",
-    "text": "Die Anlage muss schon mit diesem Server verbunden sein. Die Seriennummern stehen in der Hersteller-App oder auf dem Typenschild.",
+    "text": "Die Anlage muss schon mit diesem Server verbunden sein. Die Seriennummern stehen in der Hersteller-App oder auf dem Typenschild. Der Admin bestätigt deine Anfrage, danach siehst du die Anlage.",
     "inverter_sn": "Seriennummer Wechselrichter",
     "battery_sn": "Seriennummer einer Batterie (BMS oder ein beliebiges Modul)",
     "example": "z. B. {sn}",
-    "submit": "Hinzufügen",
+    "submit": "Anfrage senden",
     "hint": "Gehört die Anlage schon jemandem, kann der Besitzer sie unter „Anlage teilen“ für dich freigeben. Anlagen ohne Batterie weist der Admin zu.",
-    "done": "Anlage hinzugefügt"
+    "done": "Anlage hinzugefügt",
+    "hint_admin": "Als Admin wird die Anlage sofort hinzugefügt. Anlagen ohne Batterie weist du in der Verwaltung zu.",
+    "requested": "Anfrage gesendet. Der Admin muss sie bestätigen.",
+    "pending_title": "Offene Anfragen",
+    "pending_text": "Diese Anlagen siehst du, sobald der Admin die Anfrage bestätigt.",
+    "cancel": "Zurückziehen"
   },
   "share": {
     "title": "Anlage teilen",
@@ -296,7 +301,13 @@
     "reports_saved": "Zugriff auf Berichte gespeichert",
     "reports_grant": "Berichte freigeben",
     "reports_revoke": "Berichte entziehen",
-    "reports_badge": "Berichte"
+    "reports_badge": "Berichte",
+    "pair_requests": "Anfragen zum Hinzufügen",
+    "pair_requests_help": "Die Seriennummern kann jeder vorgeben, der sich als Wechselrichter mit dem Server verbindet. Bestätige nur Anfragen von Leuten, die du kennst und denen die Anlage gehört.",
+    "pair_approve": "Bestätigen",
+    "pair_reject": "Ablehnen",
+    "pair_owned": "Sehen schon: {names}",
+    "first_seen": "zuerst gesehen: {ago}"
   },
   "legal": {
     "title": "Impressum und Datenschutz",
@@ -525,7 +536,8 @@
     "monitoring_disabled": "Die Überwachung ist für dein Konto nicht freigeschaltet.",
     "reports_disabled": "Berichte sind für dein Konto nicht freigeschaltet.",
     "invalid_location": "Standort prüfen (Breitengrad −90 bis 90, Längengrad −180 bis 180).",
-    "invalid_arrays": "PV-Felder prüfen (kWp, Neigung 0–90°, Ausrichtung 0–360°, Verluste 0–50 %)."
+    "invalid_arrays": "PV-Felder prüfen (kWp, Neigung 0–90°, Ausrichtung 0–360°, Verluste 0–50 %).",
+    "request_not_found": "Diese Anfrage gibt es nicht mehr."
   },
   "forecast": {
     "title": "PV-Prognose",

@@ -48,6 +48,9 @@ SN_RE = re.compile(r"^[A-Za-z0-9]{6,32}$")
 BATTERY_SERIAL_NAME_RE = re.compile(r"^battery\.(bms_sn|module_sn\[\d+\])$")
 MAX_BATTERY_SERIALS = 64  # per inverter; caps what a spoofed connection can add
 MAX_SLAVES = 16  # per inverter, same reason
+MAX_TEXT = 64  # longest text value kept from an inverter (the longest real one, the name, has 64 bytes)
+MAX_POWER_W = 1_000_000  # power values beyond this are not real
+UNOWNED_KEEP_DAYS = 30  # inverters no account has, e.g. scans or spoofed serials, are forgotten after this
 # Never kept: wifi.* carries the WLAN settings including wifi.password.
 EXCLUDED_PREFIXES = ("wifi.",)
 EXCLUDED_NAMES = frozenset({"net.package"})
@@ -100,7 +103,9 @@ def is_excluded(name: str) -> bool:
 def clean(value):
     """Make a decoded value JSON-safe; None for values to drop."""
     if isinstance(value, str):
-        return value.replace("\x00", "").strip()
+        value = value.replace("\x00", "").strip()
+        # Anyone can connect as an inverter: only short, printable ASCII text is kept.
+        return value if len(value) <= MAX_TEXT and value.isascii() and value.isprintable() else None
     if isinstance(value, (bool, int)):
         return value
     if isinstance(value, float):
@@ -170,6 +175,8 @@ class Inverter:
         self._counts = dict.fromkeys(SAMPLE_FIELDS, 0)
         self._u_max: float | None = None
         self._stats = new_stats()
+        self.connection = None  # the one ingest connection this inverter's values come from
+        self.meta_changed = False  # name or battery serial changed; written with the next 5-minute bucket
 
     # -- incoming values --------------------------------------------------
 
@@ -197,10 +204,10 @@ class Inverter:
             self.hub.remember_battery_serial(self, value.upper())
         if name == "battery.bms_sn" and value and value != self.bms_sn:
             self.bms_sn = value
-            self.hub.save_meta(self)
+            self.meta_changed = True
         elif name == "android_description" and value and value != self.name:
             self.name = value
-            self.hub.save_meta(self)
+            self.meta_changed = True
         self._schedule_notify()
 
     # -- derived figures --------------------------------------------------
@@ -331,6 +338,9 @@ class Inverter:
             "bat_out": positive(m["battery"]),
             "soc": m["soc"],
         }
+        point = {k: None if v is None or abs(v) > MAX_POWER_W else v for k, v in point.items()}
+        if point["soc"] is not None and not 0 <= point["soc"] <= 100:
+            point["soc"] = None
         if all(v is None for v in point.values()):
             return
         if self.bucket is None:
@@ -446,6 +456,9 @@ class Hub:
     # -- history ----------------------------------------------------------
 
     def flush(self, inv: Inverter) -> None:
+        if inv.meta_changed:
+            inv.meta_changed = False
+            self.save_meta(inv)
         bucket, means = inv.take_bucket()
         u_max, stats = inv.take_stats()
         if bucket is None:
@@ -503,6 +516,22 @@ class Hub:
         return {f: (row[f] or 0.0) if row else 0.0 for f in DAILY_FIELDS}
 
     def maintenance(self, now: float) -> None:
+        for sn, inv in list(self.inverters.items()):
+            # Loaded again from the database when needed; keeps memory small with many (or fake) inverters.
+            if not inv.online(now) and inv.bucket is None and not inv.subscribers and inv.connection is None:
+                del self.inverters[sn]
+        stale = [r["sn"] for r in self.db.q(
+            """SELECT sn FROM inverters WHERE last_seen < ? AND sn NOT IN (SELECT sn FROM user_inverters)
+                 AND sn NOT IN (SELECT sn FROM pair_requests)""",
+            int(now - UNOWNED_KEEP_DAYS * 86400),
+        )]
+        for sn in stale:
+            self.inverters.pop(sn, None)
+            for table in ("samples", "daily", "daily_stats", "history_import", "slave_history_days"):
+                self.db.run(f"DELETE FROM {table} WHERE sn = ?", sn)  # tables without a foreign key
+            self.db.run("DELETE FROM inverters WHERE sn = ?", sn)
+        if stale:
+            log.info("forgot %d inverters without an account, not seen for %d days", len(stale), UNOWNED_KEEP_DAYS)
         self.db.run("DELETE FROM samples WHERE ts < ?", int(now - config.RETENTION_DAYS * 86400))
         self.db.run("DELETE FROM forecast WHERE ts < ?", int(now - config.RETENTION_DAYS * 86400))
         self.db.run("DELETE FROM sessions WHERE expires_at < ?", int(now))

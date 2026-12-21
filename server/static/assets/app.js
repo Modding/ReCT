@@ -372,7 +372,9 @@ function render() {
           ${state.me.battery && state.sn ? item("battery", t("menu.battery")) : ""}
           ${state.me.monitoring && state.sn ? item("monitoring", t("menu.monitoring")) : ""}
           ${state.me.reports && state.sn ? item("report", t("menu.reports")) : ""}
-          ${state.me.is_admin ? item("admin", t("menu.admin")) : ""}
+          ${state.me.is_admin
+            ? item("admin", t("menu.admin") + (state.me.open_pair_requests ? ` <span class="badge warn">${state.me.open_pair_requests}</span>` : ""))
+            : ""}
           <button class="menu-item" data-action="logout">${t("menu.logout", { name: esc(state.me.username) })}</button>
         </nav>`
       : ""}
@@ -834,8 +836,18 @@ function renderPair() {
         <label>${t("pair.battery_sn")}<input name="battery_sn" required autocomplete="off"></label>
         <button class="btn primary" type="submit">${t("pair.submit")}</button>
       </form>
-      <p class="muted hint">${t("pair.hint")}</p>
-    </section>`;
+      <p class="muted hint">${t(state.me.is_admin ? "pair.hint_admin" : "pair.hint")}</p>
+    </section>
+    ${state.me.pair_requests.length
+      ? `<section class="card">
+          <h2>${t("pair.pending_title")}</h2>
+          <p class="muted hint">${t("pair.pending_text")}</p>
+          <table class="list">${state.me.pair_requests
+            .map((sn) => `<tr><td class="mono">${esc(sn)}</td>
+              <td><button class="btn small" data-action="pair-cancel" data-sn="${esc(sn)}">${t("pair.cancel")}</button></td></tr>`)
+            .join("")}</table>
+        </section>`
+      : ""}`;
 }
 
 async function renderShare() {
@@ -1614,9 +1626,10 @@ async function refreshKeysCount() {
 
 async function renderAdmin() {
   content().innerHTML = `<section class="card muted center">${t("common.loading")}</section>`;
-  const [users, inverters, legal, ntfy, brandSettings, ...featureSettings] = await Promise.all([
+  const [users, inverters, pairRequests, legal, ntfy, brandSettings, ...featureSettings] = await Promise.all([
     api("/api/admin/users"),
     api("/api/admin/inverters"),
+    api("/api/admin/pair-requests"),
     api("/api/admin/legal"),
     api("/api/admin/ntfy"),
     api("/api/admin/brand"),
@@ -1656,7 +1669,30 @@ async function renderAdmin() {
   };
   const options = inverters.map((i) => `<option value="${esc(i.sn)}">${esc(label(i.sn))}</option>`).join("");
   const now = Date.now() / 1000;
+  const requestsCard = pairRequests.length
+    ? `<section class="card">
+        <h2>${t("admin.pair_requests")}</h2>
+        <p class="muted hint">${t("admin.pair_requests_help")}</p>
+        <table class="list">${pairRequests
+          .map(
+            (q) => `<tr>
+              <td><strong>${esc(q.username)}</strong><br><small class="muted">${ago(now - q.created_at)}</small></td>
+              <td>${esc(q.name || q.sn)}<br><small class="muted mono">${esc(q.sn)}</small></td>
+              <td><span class="badge ${q.online ? "ok" : "warn"}">${t(q.online ? "admin.online" : "admin.offline")}</span>
+                ${q.peer ? `<br><small class="muted mono">${esc(q.peer)}</small>` : ""}
+                <br><small class="muted">${t("admin.first_seen", { ago: ago(now - q.first_seen) })}</small></td>
+            </tr>
+            <tr><td colspan="3">
+              ${q.owners.length ? `<small class="muted">${t("admin.pair_owned", { names: esc(q.owners.join(", ")) })}</small><br>` : ""}
+              <button class="btn small primary" data-action="admin-pair" data-approve="1" data-user="${q.user_id}" data-sn="${esc(q.sn)}">${t("admin.pair_approve")}</button>
+              <button class="btn small danger" data-action="admin-pair" data-approve="0" data-user="${q.user_id}" data-sn="${esc(q.sn)}">${t("admin.pair_reject")}</button>
+            </td></tr>`
+          )
+          .join("")}</table>
+      </section>`
+    : "";
   content().innerHTML = `
+    ${requestsCard}
     <section class="card">
       <h2>${t("admin.users")}</h2>
       ${users
@@ -1799,6 +1835,12 @@ const forms = {
   },
   async pair(data) {
     const res = await api("/api/pair", { method: "POST", body: { inverter_sn: data.inverter_sn, battery_sn: data.battery_sn } });
+    if (res.pending) {
+      state.me = await api("/api/me");
+      render();
+      toast(t("pair.requested"));
+      return;
+    }
     state.sn = res.sn;
     localStorage.setItem("rect.sn", res.sn);
     state.view = "live";
@@ -2015,6 +2057,16 @@ const actions = {
     await api("/api/admin/links", { method: "POST", body: { user_id: Number(el.dataset.user), sn: select.value } });
     await refreshAfterAdminChange();
   },
+  async "pair-cancel"(el) {
+    await api(`/api/pair/${encodeURIComponent(el.dataset.sn)}`, { method: "DELETE" });
+    state.me = await api("/api/me");
+    render();
+  },
+  async "admin-pair"(el) {
+    const path = `/api/admin/pair-requests/${el.dataset.user}/${encodeURIComponent(el.dataset.sn)}`;
+    await api(path, el.dataset.approve === "1" ? { method: "POST", body: {} } : { method: "DELETE" });
+    await refreshAfterAdminChange();
+  },
   async "admin-unlink"(el) {
     await api(`/api/admin/links/${el.dataset.user}/${encodeURIComponent(el.dataset.sn)}`, { method: "DELETE" });
     await refreshAfterAdminChange();
@@ -2137,6 +2189,7 @@ async function refreshAfterAdminChange() {
     JSON.stringify(me.inverters) !== JSON.stringify(state.me.inverters) ||
     me.api !== state.me.api ||
     me.api_keys !== state.me.api_keys ||
+    me.open_pair_requests !== state.me.open_pair_requests ||
     FEATURES.some((f) => me[f] !== state.me[f]);
   state.me = me;
   if (changed) {

@@ -35,6 +35,7 @@ MAX_LEGAL_HTML = 50_000
 URL_RE = re.compile(r"^https?://[^\s<>\"']{3,500}$")
 MIN_PASSWORD_LEN = 8
 MAX_PASSWORD_LEN = 256
+MAX_PAIR_REQUESTS = 5  # open requests per user
 CSP = (
     "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; "
     "connect-src 'self'; manifest-src 'self'; worker-src 'self'; "
@@ -358,6 +359,10 @@ async def me(request: web.Request) -> web.Response:
             "monitoring": access.allowed(db, "monitoring", user),
             "reports": access.allowed(db, "reports", user),
             "retention_days": config.RETENTION_DAYS,
+            "pair_requests": [
+                r["sn"] for r in db.q("SELECT sn FROM pair_requests WHERE user_id = ? ORDER BY created_at", user["id"])
+            ],
+            "open_pair_requests": db.one("SELECT COUNT(*) AS n FROM pair_requests")["n"] if user["is_admin"] else 0,
         }
     )
 
@@ -392,17 +397,29 @@ async def pair(request: web.Request) -> web.Response:
         raise ApiError(400, "pair_failed")
     pair_limiter.reset(key)
     db = request.app[DB]
-    linked = db.one("SELECT 1 FROM user_inverters WHERE user_id = ? AND sn = ?", user["id"], inv.sn)
-    # Self-pairing only claims an inverter without owner. Spoofed serials cannot take over an owned one.
-    if not linked and db.one("SELECT 1 FROM user_inverters WHERE sn = ?", inv.sn):
+    if db.one("SELECT 1 FROM user_inverters WHERE user_id = ? AND sn = ?", user["id"], inv.sn):
+        return web.json_response({"ok": True, "sn": inv.sn, "pending": False})
+    if db.one("SELECT 1 FROM user_inverters WHERE sn = ?", inv.sn):
         raise ApiError(409, "inverter_owned")
-    db.run("INSERT OR IGNORE INTO user_inverters (user_id, sn) VALUES (?, ?)", user["id"], inv.sn)
-    return web.json_response({"ok": True, "sn": inv.sn})
+    if user["is_admin"]:
+        db.run("INSERT OR IGNORE INTO user_inverters (user_id, sn) VALUES (?, ?)", user["id"], inv.sn)
+        return web.json_response({"ok": True, "sn": inv.sn, "pending": False})
+    # Serial numbers come from port 8899, where anyone can claim to be any inverter.
+    # So they only make a request; an admin approves it.
+    if db.one("SELECT COUNT(*) AS n FROM pair_requests WHERE user_id = ?", user["id"])["n"] >= MAX_PAIR_REQUESTS:
+        raise ApiError(429, "too_many_requests")
+    db.run(
+        "INSERT OR IGNORE INTO pair_requests (user_id, sn, created_at) VALUES (?, ?, ?)",
+        user["id"], inv.sn, int(time.time()),
+    )
+    return web.json_response({"ok": True, "sn": inv.sn, "pending": True})
 
 
 async def unpair(request: web.Request) -> web.Response:
     user = require_user(request)
-    request.app[DB].run("DELETE FROM user_inverters WHERE user_id = ? AND sn = ?", user["id"], request.match_info["sn"])
+    db, sn = request.app[DB], request.match_info["sn"]
+    db.run("DELETE FROM user_inverters WHERE user_id = ? AND sn = ?", user["id"], sn)
+    db.run("DELETE FROM pair_requests WHERE user_id = ? AND sn = ?", user["id"], sn)
     return web.json_response({"ok": True})
 
 
@@ -956,6 +973,44 @@ async def admin_inverters(request: web.Request) -> web.Response:
     return web.json_response(out)
 
 
+async def admin_pair_requests(request: web.Request) -> web.Response:
+    require_admin(request)
+    db, hub = request.app[DB], request.app[HUB]
+    out = []
+    for row in db.q(
+        """SELECT p.user_id, u.username, p.sn, p.created_at FROM pair_requests p
+             JOIN users u ON u.id = p.user_id ORDER BY p.created_at"""
+    ):
+        inv = hub.get(row["sn"])
+        if inv is None:
+            continue
+        connection = inv.connection
+        out.append({
+            **dict(row),
+            "name": inv.name,
+            "online": inv.online(),
+            "first_seen": (db.one("SELECT first_seen FROM inverters WHERE sn = ?", inv.sn) or {"first_seen": 0})["first_seen"],
+            "peer": connection.peer if connection is not None else "",
+            "owners": [r["username"] for r in db.q(
+                "SELECT u.username FROM user_inverters ui JOIN users u ON u.id = ui.user_id WHERE ui.sn = ?", inv.sn
+            )],
+        })
+    return web.json_response(out)
+
+
+async def admin_pair_request(request: web.Request) -> web.Response:
+    """POST approves a pair request, DELETE rejects it."""
+    require_admin(request)
+    db = request.app[DB]
+    user_id, sn = int(request.match_info["user_id"]), request.match_info["sn"]
+    if db.one("SELECT 1 FROM pair_requests WHERE user_id = ? AND sn = ?", user_id, sn) is None:
+        raise ApiError(404, "request_not_found")
+    db.run("DELETE FROM pair_requests WHERE user_id = ? AND sn = ?", user_id, sn)
+    if request.method == "POST":
+        db.run("INSERT OR IGNORE INTO user_inverters (user_id, sn) VALUES (?, ?)", user_id, sn)
+    return web.json_response({"ok": True})
+
+
 async def admin_history_import(request: web.Request) -> web.Response:
     require_admin(request)
     hub, sn = request.app[HUB], request.match_info["sn"]
@@ -1238,6 +1293,9 @@ def make_app(
     r.add_get("/api/me", me)
     r.add_post("/api/me/password", change_password)
     r.add_post("/api/pair", pair)
+    r.add_get("/api/admin/pair-requests", admin_pair_requests)
+    r.add_post(r"/api/admin/pair-requests/{user_id:\d{1,12}}/{sn}", admin_pair_request)
+    r.add_delete(r"/api/admin/pair-requests/{user_id:\d{1,12}}/{sn}", admin_pair_request)
     r.add_delete("/api/pair/{sn}", unpair)
 
     r.add_get("/api/inverters/{sn}/live", live)

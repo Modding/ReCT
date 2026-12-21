@@ -7,6 +7,12 @@ of the history import (history.py): WRITE frames carrying a timestamp, only to
 the inverter's log ids. No setting of the inverter is ever written.
 Values that arrive before inverter_sn (sent every ~30 s) are held per
 connection until the serial number identifies the inverter.
+
+The protocol has no authentication: anyone can connect and claim a serial
+number. So each inverter takes values from one connection at a time (a second
+one from another address is refused), new serial numbers per address are
+limited, and connections that send garbage, too much data or nothing useful
+are dropped.
 """
 
 import asyncio
@@ -18,13 +24,19 @@ from rctclient.registry import REGISTRY
 from rctclient.types import Command, FrameType
 from rctclient.utils import decode_value
 
-from . import history
+from . import auth, history
 from .live import SLAVE_DATA, SLAVE_PV_NAMES, SN_RE, Hub, clean, is_excluded
 
 log = logging.getLogger("rect.ingest")
 
-FIRST_FRAME_TIMEOUT_S = 60  # scanners send no valid frame; drop them
-IDLE_TIMEOUT_S = 900
+FIRST_FRAME_TIMEOUT_S = 30  # scanners send no valid frame; drop them
+IDENTIFY_TIMEOUT_S = 120  # a real inverter sends its serial number every ~30 s
+IDLE_TIMEOUT_S = 300  # a real inverter sends every few seconds
+MAX_BYTES_PER_MIN = 256 * 1024  # a real inverter sends a few kB per minute
+MAX_FRAME_BYTES = 8 * 1024  # the largest real frames (log answers) have ~2.3 kB
+MAX_WRITE_BUFFER = 64 * 1024  # a peer that does not read is dropped
+MAX_ERRORS = 50  # broken frames beyond the valid ones
+NEW_INVERTERS_PER_IP = 3  # new serial numbers per address and day
 MAX_PENDING = 500
 MAX_CONNECTIONS_PER_IP = 10
 MAX_CONNECTIONS = 1000
@@ -42,6 +54,7 @@ def plant_read(object_id: int, address: int) -> bytes:
 
 
 _open: dict[str, int] = {}  # open connections per peer IP
+new_inverter_limiter = auth.Limiter(NEW_INVERTERS_PER_IP, 86400)
 
 
 class Connection:
@@ -59,6 +72,16 @@ class Connection:
         self._log_lock = asyncio.Lock()
         # object id -> (slave asked, deadline, slaves still to ask in this round)
         self._plant_waiters: dict[int, tuple[str, float, list[tuple[str, int]]]] = {}
+        self.closed = ""  # set to a reason to end the connection
+
+    def send(self, data: bytes) -> None:
+        """Writes to the inverter; a peer that does not read is dropped instead of filling memory."""
+        transport = self.writer.transport
+        if transport.get_write_buffer_size() > MAX_WRITE_BUFFER:
+            self.closed = "peer does not read"
+            transport.abort()
+            return
+        self.writer.write(data)
 
     async def read_log(self, object_id: int, ts: int) -> dict[int, float]:
         """Asks one inverter log for its entries up to ts; one request at a time."""
@@ -66,7 +89,7 @@ class Connection:
             future = asyncio.get_running_loop().create_future()
             self._log_waiter = (object_id, int(ts), future)
             try:
-                self.writer.write(history.log_request(object_id, ts))
+                self.send(history.log_request(object_id, ts))
                 await self.writer.drain()
                 return await asyncio.wait_for(future, history.REQUEST_TIMEOUT_S)
             except asyncio.TimeoutError:
@@ -90,7 +113,7 @@ class Connection:
         try:
             while True:
                 self.start_import()
-                self.writer.write(POLL_REQUEST)
+                self.send(POLL_REQUEST)
                 await self.writer.drain()
                 await asyncio.sleep(POLL_INTERVAL_S)
         except (ConnectionError, OSError):
@@ -108,16 +131,34 @@ class Connection:
             if not _open[self.peer]:
                 del _open[self.peer]
 
+    def _deadline(self, started: float, last_valid: float) -> float:
+        """Absolute time by which the next useful thing must arrive (not reset by garbage)."""
+        if not self.valid_frames:
+            return started + FIRST_FRAME_TIMEOUT_S
+        if not self.inverter:
+            return min(started + IDENTIFY_TIMEOUT_S, last_valid + IDLE_TIMEOUT_S)
+        return last_valid + IDLE_TIMEOUT_S
+
     async def _serve(self) -> None:
         frame = ReceiveFrame()
         poller = None
-        started = time.monotonic()
+        started = last_valid = time.monotonic()
+        window, window_bytes, errors = started, 0, 0
         reason = "closed by the inverter"
         try:
             while True:
-                timeout = IDLE_TIMEOUT_S if self.valid_frames else FIRST_FRAME_TIMEOUT_S
+                timeout = self._deadline(started, last_valid) - time.monotonic()
+                if timeout <= 0:
+                    raise asyncio.TimeoutError
                 data = await asyncio.wait_for(self.reader.read(4096), timeout)
                 if not data:
+                    break
+                now = time.monotonic()
+                if now - window > 60:
+                    window, window_bytes = now, 0
+                window_bytes += len(data)
+                if window_bytes > MAX_BYTES_PER_MIN:
+                    reason = "too much data"
                     break
                 buf = memoryview(data)
                 while buf:
@@ -126,16 +167,25 @@ class Connection:
                     except Exception as exc:  # CRC mismatch, unknown command, ...
                         used = getattr(exc, "consumed_bytes", 0) or 1
                         frame = ReceiveFrame()
+                        errors += 1
                     else:
                         if frame.complete():
-                            self.valid_frames += 1
-                            if poller is None:  # a real inverter, not a scanner
-                                poller = asyncio.create_task(self.poll())
-                            self.on_frame(frame)
+                            if len(frame.data) <= MAX_FRAME_BYTES:
+                                self.valid_frames += 1
+                                last_valid = time.monotonic()
+                                if poller is None:  # a real inverter, not a scanner
+                                    poller = asyncio.create_task(self.poll())
+                                self.on_frame(frame)
                             frame = ReceiveFrame()
                         elif not used:
                             break
                     buf = buf[used:]
+                if errors > self.valid_frames + MAX_ERRORS:
+                    reason = "too many broken frames"
+                    break
+                if self.closed:
+                    reason = self.closed
+                    break
         except asyncio.TimeoutError:
             reason = "no data received"
         except (ConnectionError, OSError) as exc:
@@ -146,6 +196,8 @@ class Connection:
             if self.importer:
                 self.importer.cancel()
             self.writer.close()
+            if self.inverter and self.inverter.connection is self:
+                self.inverter.connection = None
             if self.inverter:
                 log.info(
                     "%s: connection ended after %d s, %d frames (%s)",
@@ -204,7 +256,7 @@ class Connection:
             return
         (sn, address), rest = targets[0], targets[1:]
         self._plant_waiters[object_id] = (sn, time.monotonic() + PLANT_ANSWER_S, rest)
-        self.writer.write(plant_read(object_id, address))
+        self.send(plant_read(object_id, address))
 
     def slave_answer(self, object_id: int, value) -> bool:
         """True if the frame is a slave's answer; then it is taken, not given to the master."""
@@ -223,7 +275,25 @@ class Connection:
         sn = clean(value) if isinstance(value, str) else ""
         if self.inverter or not sn or not SN_RE.match(sn):
             return
+        known = self.hub.get(sn)
+        if known is None:
+            if new_inverter_limiter.blocked(self.peer):
+                log.warning("%s: too many new serial numbers from this address, %s refused", self.peer, sn)
+                self.closed = "too many new serial numbers"
+                return
+            new_inverter_limiter.fail(self.peer)
+        other = known.connection if known else None
+        if other is not None and not other.closed:
+            if other.peer != self.peer:
+                # Values of one inverter come from one connection. A second one from another
+                # address is refused: someone else may claim this serial number.
+                log.warning("%s: second connection from %s refused (connected from %s)", sn, self.peer, other.peer)
+                self.closed = "serial number already connected from another address"
+                return
+            other.closed = "replaced by a new connection"  # the inverter reconnected; the old socket is stale
+            other.writer.transport.abort()
         self.inverter = self.hub.attach(sn, self.peer)
+        self.inverter.connection = self
         for name, pending_value in self.pending.items():
             self.inverter.update(name, pending_value)
         self.pending.clear()

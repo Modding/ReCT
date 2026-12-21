@@ -81,6 +81,8 @@ class Limiter:
         if len(self._failures) > 10_000:
             for stale in list(self._failures):
                 self._recent(stale)
+            while len(self._failures) > 10_000:  # still full under attack: forget the oldest keys
+                self._failures.pop(next(iter(self._failures)))
         self._failures.setdefault(key, []).append(time.monotonic())
 
     def reset(self, key: str) -> None:

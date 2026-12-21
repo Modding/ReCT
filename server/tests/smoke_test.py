@@ -257,6 +257,35 @@ async def main():
             await papa_client.post("/api/login", json={"username": "papa", "password": "papapass1"})
             r = await papa_client.post("/api/pair", json={"inverter_sn": "0000A000000001", "battery_sn": "0000B000000001"})
             check(r.status == 409 and (await r.json())["error"] == "inverter_owned", f"owned inverter cannot be self-paired ({r.status})")
+            # a user only asks for an unowned inverter; an admin approves
+            inv7 = hub.attach("0000A000000007", "127.0.0.7")
+            hub.remember_battery_serial(inv7, "0000B000000007")
+            r = await papa_client.post("/api/pair", json={"inverter_sn": "0000A000000007", "battery_sn": "0000B000000007"})
+            check(r.status == 200 and (await r.json())["pending"], "user pairing makes a request")
+            me = await (await papa_client.get("/api/me")).json()
+            check(me["inverters"] == [] and me["pair_requests"] == ["0000A000000007"], "request listed, no access yet")
+            check((await papa_client.get("/api/inverters/0000A000000007/live")).status in (403, 404), "no data before approval")
+            check((await papa_client.get("/api/admin/pair-requests")).status == 403, "pair requests need admin")
+            check((await (await client.get("/api/me")).json())["open_pair_requests"] == 1, "admin sees open requests")
+            reqs = await (await client.get("/api/admin/pair-requests")).json()
+            check([(q["username"], q["sn"]) for q in reqs] == [("papa", "0000A000000007")], f"admin lists requests {reqs}")
+            uid = reqs[0]["user_id"]
+            r = await client.post(f"/api/admin/pair-requests/{uid}/0000A000000007", json={})
+            check(r.status == 200, "admin approves")
+            me = await (await papa_client.get("/api/me")).json()
+            check([i["sn"] for i in me["inverters"]] == ["0000A000000007"] and me["pair_requests"] == [], "approved: linked")
+            r = await client.post(f"/api/admin/pair-requests/{uid}/0000A000000007", json={})
+            check(r.status == 404 and (await r.json())["error"] == "request_not_found", "approved request is gone")
+            await papa_client.delete("/api/pair/0000A000000007")
+            await papa_client.post("/api/pair", json={"inverter_sn": "0000A000000007", "battery_sn": "0000B000000007"})
+            r = await client.delete(f"/api/admin/pair-requests/{uid}/0000A000000007")
+            me = await (await papa_client.get("/api/me")).json()
+            check(r.status == 200 and me["inverters"] == [] and me["pair_requests"] == [], "admin rejects")
+            for i in range(6):
+                inv_x = hub.attach(f"0000A00000007{i}", "127.0.0.7")
+                hub.remember_battery_serial(inv_x, "0000B000000007")
+                r = await papa_client.post("/api/pair", json={"inverter_sn": f"0000A00000007{i}", "battery_sn": "0000B000000007"})
+            check(r.status == 429, "open requests per user limited")
         r = await client.post("/api/inverters/0000A000000001/share", json={"username": "nobody"})
         check(r.status == 404 and (await r.json())["error"] == "user_not_found", "share with unknown user -> 404 user_not_found")
         for code in ("en", "de"):
@@ -267,7 +296,8 @@ async def main():
         shared = await (await client.get("/api/inverters/0000A000000001/users")).json()
         check(shared == ["admin", "papa"], f"shared users {shared}")
         invs = await (await client.get("/api/admin/inverters")).json()
-        check(invs[0]["users"] == ["admin", "papa"], f"inverter users {invs[0]['users']}")
+        inv1 = next(i for i in invs if i["sn"] == "0000A000000001")
+        check(inv1["users"] == ["admin", "papa"], f"inverter users {inv1['users']}")
 
     async with TestClient(TestServer(make_app(db, hub))) as client:
         await client.post("/api/login", json={"username": "papa", "password": "papapass1"})
@@ -300,6 +330,65 @@ async def main():
     check(data == b"", "11th connection from one IP closed")
     for _, w in conns:
         w.close()
+
+    # text from an inverter: short printable ASCII only
+    check(live.clean("x" * 65) is None and live.clean("PS 6.0") == "PS 6.0" and live.clean("a\x07b") is None and live.clean("ä") is None,
+          "long or odd text dropped")
+
+    def sn_frame(sn):
+        info = REGISTRY.get_by_name("inverter_sn")
+        return make_frame(Command.RESPONSE, info.object_id, encode_value(info.response_data_type, sn))
+
+    async def closed(reader):
+        """True if the server ends the connection; requests it sent before are skipped."""
+        try:
+            async with asyncio.timeout(2):
+                while await reader.read(4096):
+                    pass
+            return True
+        except ConnectionError:  # aborted: a reset instead of a clean close
+            return True
+        except TimeoutError:
+            return False
+
+    async def connect_as(sn, ip):
+        r, w = await asyncio.open_connection("127.0.0.1", port, local_addr=(ip, 0))
+        w.write(sn_frame(sn))
+        await w.drain()
+        await asyncio.sleep(0.2)
+        return r, w
+
+    # one connection per inverter: a second one from another address is refused
+    r_other, w_other = await connect_as("0000A000000001", "127.0.0.2")
+    check(await closed(r_other), "second connection for a serial from another IP refused")
+    check(hub.get("0000A000000001").connection.peer == "127.0.0.1", "first connection keeps the inverter")
+    w_other.close()
+    # the same address reconnecting replaces its old connection
+    r_a, w_a = await connect_as("0000A000000081", "127.0.0.3")
+    r_b, w_b = await connect_as("0000A000000081", "127.0.0.3")
+    check(await closed(r_a), "reconnect from the same IP replaces the old connection")
+    check(hub.get("0000A000000081").connection is not None, "new connection holds the inverter")
+    # new serial numbers per address are limited
+    conns = [await connect_as(f"0000A00000008{i}", "127.0.0.3") for i in (2, 3, 4)]
+    check(hub.get("0000A000000083") is not None and hub.get("0000A000000084") is None, "new serials per IP limited")
+    for _, w in [(r_a, w_a), (r_b, w_b), *conns]:
+        w.close()
+    # garbage without a valid frame: dropped at the absolute deadline, not kept alive by single bytes
+    saved, ingest_mod.FIRST_FRAME_TIMEOUT_S = ingest_mod.FIRST_FRAME_TIMEOUT_S, 0.5
+    try:
+        r_g, w_g = await asyncio.open_connection("127.0.0.1", port, local_addr=("127.0.0.4", 0))
+        for _ in range(4):
+            w_g.write(b"x")
+            await w_g.drain()
+            await asyncio.sleep(0.2)
+        check(await closed(r_g), "slow garbage dropped at the deadline")
+        w_g.close()
+    finally:
+        ingest_mod.FIRST_FRAME_TIMEOUT_S = saved
+    # log answers from the future or beyond int32 are dropped
+    from rect import history as history_mod
+    future = struct.pack(">I", 1) + struct.pack(">If", 4_000_000_000, 1.0) + struct.pack(">If", 1_700_000_000, 2.0)
+    check(history_mod.decode_log(future) == {1_700_000_000: 2.0}, "log timestamps from the future dropped")
 
     # migration seeds battery_serials from bms_sn of an old database
     import sqlite3

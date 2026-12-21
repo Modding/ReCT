@@ -128,13 +128,18 @@
   },
   "pair": {
     "title": "Add system",
-    "text": "The system must already be connected to this server. The serial numbers are shown in the manufacturer's app or on the type plate.",
+    "text": "The system must already be connected to this server. The serial numbers are in the manufacturer's app or on the type plate. The admin approves your request; then you see the system.",
     "inverter_sn": "Inverter serial number",
     "battery_sn": "Serial number of a battery (BMS or any module)",
     "example": "e.g. {sn}",
-    "submit": "Add",
-    "hint": "If the system already has an owner, they can share it with you under “Share system”. Systems without a battery are assigned by the admin.",
-    "done": "System added"
+    "submit": "Send request",
+    "hint": "If the system already belongs to someone, its owner can share it with you under “Share system”. Systems without a battery are assigned by the admin.",
+    "done": "System added",
+    "hint_admin": "As admin, the system is added at once. Assign systems without a battery in the administration.",
+    "requested": "Request sent. The admin has to approve it.",
+    "pending_title": "Open requests",
+    "pending_text": "You see these systems once the admin approves the request.",
+    "cancel": "Withdraw"
   },
   "share": {
     "title": "Share system",
@@ -296,7 +301,13 @@
     "reports_saved": "Access to reports saved",
     "reports_grant": "Allow reports",
     "reports_revoke": "Revoke reports",
-    "reports_badge": "Reports"
+    "reports_badge": "Reports",
+    "pair_requests": "Requests to add a system",
+    "pair_requests_help": "Anyone who connects to the server as an inverter can claim these serial numbers. Only approve requests from people you know and who own the system.",
+    "pair_approve": "Approve",
+    "pair_reject": "Reject",
+    "pair_owned": "Already seen by: {names}",
+    "first_seen": "first seen: {ago}"
   },
   "legal": {
     "title": "Legal notice and privacy policy",
@@ -525,7 +536,8 @@
     "monitoring_disabled": "Monitoring is not enabled for your account.",
     "reports_disabled": "Reports are not enabled for your account.",
     "invalid_location": "Check the location (latitude −90 to 90, longitude −180 to 180).",
-    "invalid_arrays": "Check the PV arrays (kWp, tilt 0–90°, azimuth 0–360°, losses 0–50 %)."
+    "invalid_arrays": "Check the PV arrays (kWp, tilt 0–90°, azimuth 0–360°, losses 0–50 %).",
+    "request_not_found": "This request no longer exists."
   },
   "forecast": {
     "title": "PV forecast",

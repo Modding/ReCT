@@ -99,9 +99,10 @@ def decode_log(data: bytes) -> dict[int, float]:
     out: dict[int, float] = {}
     if len(data) < 4 or (len(data) - 4) % 8:
         return out
+    latest = time.time() + 86400  # nothing from the future, and every time fits the next request (int32)
     for offset in range(4, len(data), 8):
         ts, value = struct.unpack_from(">If", data, offset)
-        if ts >= MIN_TS and math.isfinite(value):
+        if MIN_TS <= ts <= latest and math.isfinite(value):
             out[ts] = value
     return out
 
