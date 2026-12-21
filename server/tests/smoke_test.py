@@ -749,8 +749,9 @@ async def main():
     def log_answer(name: str, until: int) -> bytes:
         kind, key = name.split(".")[1].split("_", 1)
         key = key[: -len("_log_ts")]
-        if kind == "minutes":
-            points = [(t, minute_values[key]) for t in range(log_first, log_last + 1, 300) if until - 43200 <= t <= until]
+        if kind == "minutes":  # like the real inverter: back to the start of the UTC day, at most 287 entries
+            day0 = until // 86400 * 86400
+            points = [(t, minute_values[key]) for t in range(log_first, log_last + 1, 300) if day0 <= t <= until][-287:]
         else:
             points = [(t, day_values[key]) for t in day_ends if t <= until][:288]
             if points and len(points) < 288:
@@ -790,6 +791,9 @@ async def main():
 
     w9, responder = await connect_fake()
     await asyncio.sleep(0.5)
+    # ReCT records since yesterday; the day before yesterday holds one value of an earlier, incomplete import
+    db.run("UPDATE inverters SET first_seen = ? WHERE sn = ?", d1_start, sn9)
+    db.run("INSERT INTO samples (sn, ts, pv1, house) VALUES (?, ?, 600.0, 400.0)", sn9, d2_start + 7200)
     check(not any(c == Command.WRITE for c, _ in seen) and not history.state(hub, sn9)["last_done"],
           "no import without an admin request")
     async with TestClient(TestServer(make_app(db, hub))) as admin:
@@ -819,7 +823,9 @@ async def main():
 
     check(count(d1_start, d1_end) == 1 and db.one("SELECT pv1 FROM samples WHERE sn = ? AND ts = ?", sn9, d1_start + 3600)["pv1"] == 111.0,
           "recorded day untouched, not even its gaps")
-    check(count(d2_start, d2_end) == (d2_end - d2_start) // 300, f"empty day filled completely ({count(d2_start, d2_end)})")
+    check(count(d2_start, d2_end) == (d2_end - d2_start) // 300, f"imported day completed ({count(d2_start, d2_end)})")
+    check(db.one("SELECT 1 FROM history_days WHERE sn = ? AND day = ?", sn9, d2.isoformat())
+          and not db.one("SELECT 1 FROM history_days WHERE sn = ? AND day = ?", sn9, d1.isoformat()), "imported days marked")
     check(count(d3_start, d3_end) == (d3_end - log_first) // 300 + 1, f"day only partly in the log: what the log has ({count(d3_start, d3_end)})")
     check(count(live.day_bounds(today)[0], t_now + 86400) == 0, "running day never imported")
     check(count(0, d3_start) == 0, "nothing before the log")

@@ -3,13 +3,17 @@
 The inverter keeps logs of its own: 5-minute means for roughly the last one to
 three months, and day totals reaching back much further. A log is read by
 sending a WRITE frame with a timestamp to the log's object id; the answer holds
-the entries up to that time (5-minute logs: 12 hours, day logs: 288 days).
+the entries up to that time (5-minute logs: back to the start of that UTC day,
+at most 287 entries; day logs: 288 days). Older entries need another request
+ending just before the oldest entry of the answer.
 These WRITE frames select what to read and change no setting. They are the only
 WRITE frames ReCT ever sends, and only to the ids in LOG_IDS (see log_request).
 
-The import runs only when an admin asks for it, and it fills only whole past
-days that have no data at all: a day ReCT recorded, even in part, is never
-touched, and neither is the running day. The reason: the logs only know the
+The import runs only when an admin asks for it, and it fills only past days
+that ReCT did not record: days without any data, and days an earlier import
+wrote (it completes them; days before the inverter's first connection to ReCT
+count as such). A day ReCT recorded, even in part, is never touched, and
+neither is the running day. The reason: the logs only know the
 inverter that answers, so in a master/slave system imported data lacks the
 slaves' PV and battery; mixing it into recorded days would make them worse.
 House consumption stays complete, because the master's S0 value covers the
@@ -62,7 +66,7 @@ REQUEST_TIMEOUT_S = 15
 ATTEMPTS = 3  # per log request; the inverter now and then drops an answer
 RETRY_AFTER_S = 300  # after an interrupted import
 REQUEST_PAUSE_S = 0.3  # keep the load on the inverter low
-WINDOW_S = 12 * 3600  # one answer of a 5-minute log
+MAX_PAGES = 4  # requests per 5-minute log and day; a day spans two UTC days
 EMPTY_DAYS_STOP = 2  # the 5-minute log ends after this many days without entries
 MAX_DAY_REQUESTS = 40  # per day log, 288 days each
 MIN_TS = int(datetime(2015, 1, 1, tzinfo=timezone.utc).timestamp())  # unset entries carry the year 2000
@@ -132,6 +136,20 @@ def requested(hub: Hub, sn: str) -> bool:
     return bool(row and row["requested"])
 
 
+def imported(hub: Hub, sn: str, day: date) -> bool:
+    """A day the import wrote, or a day before the inverter's first connection: its data can only be imported."""
+    row = hub.db.one("SELECT first_seen FROM inverters WHERE sn = ?", sn)
+    if row and day < datetime.fromtimestamp(row["first_seen"], config.TZ).date():
+        return True
+    return hub.db.one("SELECT 1 FROM history_days WHERE sn = ? AND day = ?", sn, day.isoformat()) is not None
+
+
+def complete(hub: Hub, sn: str, day: date) -> bool:
+    start, end = day_bounds(day)
+    row = hub.db.one("SELECT COUNT(*) AS n FROM samples WHERE sn = ? AND ts >= ? AND ts < ?", sn, start, end)
+    return row["n"] >= (end - start) // BUCKET_S
+
+
 def has_data(hub: Hub, sn: str, day: date) -> bool:
     start, end = day_bounds(day)
     return (
@@ -165,13 +183,13 @@ async def run(read_log: ReadLog, hub: Hub, inv: Inverter) -> None:
 
 
 async def import_samples(read_log: ReadLog, hub: Hub, inv: Inverter) -> int:
-    """Walks back from yesterday and fills each day without data from the 5-minute logs."""
+    """Walks back from yesterday; fills days without data and completes imported days."""
     db, sn = hub.db, inv.sn
     day = datetime.now(config.TZ).date() - timedelta(days=1)
     oldest = day - timedelta(days=config.RETENTION_DAYS - 2)
     empty = added = 0
     while day >= oldest and empty < EMPTY_DAYS_STOP:
-        if not has_data(hub, sn, day):
+        if imported(hub, sn, day) and not complete(hub, sn, day) or not has_data(hub, sn, day):
             start, end = day_bounds(day)
             logs = await read_day(read_log, inv, start, end)
             if logs.get("pv1"):
@@ -195,10 +213,13 @@ async def read_day(read_log: ReadLog, inv: Inverter, start: int, end: int) -> di
             continue
         entries: dict[int, float] = {}
         until = end
-        while until > start:  # 12 hours per answer; a day is 23 to 25 hours
-            entries.update(await _read(read_log, LOG_IDS[name], until))
+        for _ in range(MAX_PAGES):
+            page = await _read(read_log, LOG_IDS[name], until)
             await asyncio.sleep(REQUEST_PAUSE_S)
-            until -= WINDOW_S
+            entries.update(page)
+            if not page or min(page) <= start:
+                break
+            until = min(page) - 1  # the next answer ends just before this one
         logs[key] = {ts: v for ts, v in entries.items() if start < ts <= end}
         if key == "pv1" and not logs[key]:
             break  # nothing logged on this day
@@ -206,7 +227,7 @@ async def read_day(read_log: ReadLog, inv: Inverter, start: int, end: int) -> di
 
 
 def store_samples(hub: Hub, inv: Inverter, logs: dict[str, dict[int, float]], start: int, end: int) -> int:
-    """Writes one day in one transaction, so a day is never imported in part."""
+    """Writes one day in one transaction and marks it as imported; existing values stay."""
     db, sn = hub.db, inv.sn
     added = 0
     db.run("BEGIN")
@@ -235,12 +256,14 @@ def store_samples(hub: Hub, inv: Inverter, logs: dict[str, dict[int, float]], st
                 sn, bucket, *row,
             )
             added += cur.rowcount
+        day = datetime.fromtimestamp(start, config.TZ).date()
+        db.run("INSERT OR IGNORE INTO history_days (sn, day) VALUES (?, ?)", sn, day.isoformat())
         db.run("COMMIT")
     except BaseException:
         db.run("ROLLBACK")
         raise
     if added:
-        hub.update_daily(sn, datetime.fromtimestamp(start, config.TZ).date())
+        hub.update_daily(sn, day)
     return added
 
 

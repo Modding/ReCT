@@ -84,6 +84,13 @@ CREATE TABLE IF NOT EXISTS history_import (
     last_done INTEGER
 );
 
+-- Days the history import wrote: a later import may complete them, unlike days ReCT recorded.
+CREATE TABLE IF NOT EXISTS history_days (
+    sn  TEXT NOT NULL REFERENCES inverters(sn) ON DELETE CASCADE,
+    day TEXT NOT NULL,
+    PRIMARY KEY (sn, day)
+) WITHOUT ROWID;
+
 -- Instance settings edited by the admin, e.g. the legal pages.
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,

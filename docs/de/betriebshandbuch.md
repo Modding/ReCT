@@ -213,7 +213,9 @@ jeder Anlage steht, was ergänzt wurde.
 
 ReCT füllt nur ganze vergangene Tage ohne jede Daten, etwa aus der Zeit vor ReCT. Ein Tag,
 den ReCT aufgezeichnet hat, auch nur teilweise, bleibt genau so; seine Lücken füllt ReCT
-nicht. Den laufenden Tag importiert ReCT nie.
+nicht. Den laufenden Tag importiert ReCT nie. Als importiert gelten Tage, die ein früherer
+Import geschrieben hat, und alle Tage vor der ersten Verbindung des Wechselrichters zu ReCT.
+Dort ergänzt ein neuer Import fehlende Werte.
 
 - Ein Log wird mit einem WRITE-Befehl gelesen, der nur einen Zeitstempel trägt, gesendet an
   eine der `logger.*_log_ts`-IDs. Das wählt aus, was gelesen wird, und ändert keine

@@ -208,7 +208,8 @@ reconnect, until the import is complete. Below each system you see what was adde
 
 ReCT fills only whole past days without any data, for example before ReCT existed. A day ReCT
 recorded, even in part, stays exactly as it is; ReCT does not fill its gaps. The running day is
-never imported.
+never imported. Days an earlier import wrote count as imported, and so does every day before
+the inverter first connected to ReCT: a new import completes missing values there.
 
 - A log is read by a WRITE frame that carries only a timestamp, sent to one of the
   `logger.*_log_ts` ids. That selects what to read and changes no setting. ReCT sends WRITE
