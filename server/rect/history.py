@@ -86,6 +86,12 @@ def log_request(object_id: int, ts: int) -> bytes:
     return make_frame(Command.WRITE, object_id, struct.pack(">i", int(ts)))
 
 
+def log_header(data: bytes) -> int | None:
+    """The timestamp an answer belongs to: the one of its request. The inverter sends log
+    answers to all its open connections, so this tells our answers from those of others."""
+    return struct.unpack_from(">I", data)[0] if len(data) >= 4 else None
+
+
 def decode_log(data: bytes) -> dict[int, float]:
     """Answer of a log: a header timestamp, then (uint32 UTC timestamp, float) pairs."""
     out: dict[int, float] = {}

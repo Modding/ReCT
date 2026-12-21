@@ -47,14 +47,14 @@ class Connection:
         self.pending: dict[str, object] = {}
         self.valid_frames = 0
         self.importer: asyncio.Task | None = None
-        self._log_waiter: tuple[int, asyncio.Future] | None = None
+        self._log_waiter: tuple[int, int, asyncio.Future] | None = None  # object id, timestamp, answer
         self._log_lock = asyncio.Lock()
 
     async def read_log(self, object_id: int, ts: int) -> dict[int, float]:
         """Asks one inverter log for its entries up to ts; one request at a time."""
         async with self._log_lock:
             future = asyncio.get_running_loop().create_future()
-            self._log_waiter = (object_id, future)
+            self._log_waiter = (object_id, int(ts), future)
             try:
                 self.writer.write(history.log_request(object_id, ts))
                 await self.writer.drain()
@@ -148,9 +148,10 @@ class Connection:
         if frame.command not in (Command.RESPONSE, Command.LONG_RESPONSE):
             return
         if frame.id in history.ALLOWED_IDS:
-            waiter = self._log_waiter
-            if waiter and waiter[0] == frame.id and not waiter[1].done():
-                waiter[1].set_result(history.decode_log(bytes(frame.data)))
+            waiter, data = self._log_waiter, bytes(frame.data)
+            # only the answer to our own request: the inverter also sends us answers to other clients
+            if waiter and waiter[0] == frame.id and waiter[1] == history.log_header(data) and not waiter[2].done():
+                waiter[2].set_result(history.decode_log(data))
             return
         try:
             info = REGISTRY.get_by_id(frame.id)

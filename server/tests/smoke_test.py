@@ -777,6 +777,8 @@ async def main():
                             fr = _RF()
                             buf = buf[used:]
                             continue
+                        # an answer to another client first, as the real inverter sends to all connections
+                        w.write(make_frame(Command.LONG_RESPONSE, fr.id, log_answer(name, until - 86400)))
                         w.write(make_frame(Command.LONG_RESPONSE, fr.id, log_answer(name, until)))
                     fr = _RF()
                 buf = buf[used:]
