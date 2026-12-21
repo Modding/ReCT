@@ -22,6 +22,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 import aiohttp
+import requests
 from cryptography.hazmat.primitives import serialization
 from py_vapid import Vapid, _check_sub, b64urlencode
 from pywebpush import WebPushException, webpush
@@ -44,7 +45,8 @@ SOC_HYSTERESIS = 5  # the battery warning ends at threshold + 5 %
 REPORT_HOUR = 8  # reports go out on the first day of a month from 8:00 local time
 # Switches beyond the three basic rules, each with the feature it needs.
 SWITCHES = {"warn_iso": "monitoring", "warn_string": "monitoring", "report_month": "reports", "report_year": "reports"}
-TOPIC_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+# Topics on a public ntfy server can be read by anyone who guesses them: at least 16 characters.
+TOPIC_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
 # Push services of the browsers. Subscriptions pointing anywhere else are refused,
 # so nobody can make the server send requests into other networks.
 PUSH_HOSTS = (
@@ -55,12 +57,28 @@ PUSH_HOSTS = (
 )
 
 
+# Checked on the raw text: URL parsers differ on "\\", "@" and ports, and the one that
+# sends (urllib3) must not reach another host than the one checked here.
+PUSH_ENDPOINT_RE = re.compile(
+    r"^https://(?:[a-z0-9-]+\.)*(?:" + "|".join(re.escape(h) for h in PUSH_HOSTS) + r")/[A-Za-z0-9._~%:/+=?&-]*$"
+)
+
+
 def push_endpoint_ok(endpoint: str) -> bool:
-    url = urlparse(endpoint) if isinstance(endpoint, str) and len(endpoint) <= 1000 else None
-    if url is None or url.scheme != "https" or not url.hostname:
+    if not isinstance(endpoint, str) or len(endpoint) > 1000 or not PUSH_ENDPOINT_RE.match(endpoint):
         return False
-    host = url.hostname.lower()
+    host = (urlparse(endpoint).hostname or "").lower()
     return any(host == h or host.endswith("." + h) for h in PUSH_HOSTS)
+
+
+def _post_push(info: dict, payload: str, key: str, claims: dict) -> None:
+    """Sends one push; redirects are never followed, they could lead into other networks."""
+    with requests.Session() as session:
+        session.max_redirects = 0
+        webpush(
+            info, payload, vapid_private_key=key, vapid_claims=claims, ttl=86400,
+            timeout=SEND_TIMEOUT_S, requests_session=session,
+        )
 
 
 def push_contact() -> str:
@@ -210,7 +228,7 @@ class Notifier:
         try:
             await loop.run_in_executor(
                 None,
-                lambda: webpush(info, payload, vapid_private_key=key, vapid_claims=claims, ttl=86400, timeout=SEND_TIMEOUT_S),
+                lambda: _post_push(info, payload, key, claims),
             )
             return True
         except WebPushException as exc:

@@ -154,6 +154,11 @@ Voraussetzungen:
   jemandem, bitte diese Person, sie mit dir zu teilen, oder frag den Admin.
 - Nach fünf Fehlversuchen musst du 15 Minuten warten.
 
+Mit den Nummern stellst du eine **Anfrage**. Der Admin bestätigt sie, danach siehst du die
+Anlage. Bis dahin steht sie unter „Offene Anfragen“; dort kannst du sie auch zurückziehen.
+Der Grund: Die Seriennummern kann jeder vorgeben, der sich als Wechselrichter mit dem Server
+verbindet. Ist dein Konto ein Admin-Konto, wird die Anlage sofort hinzugefügt.
+
 ## Anlage teilen
 
 <img src="../images/de/share.png" width="300" alt="Anlage teilen">
@@ -312,7 +317,8 @@ an, auf Wunsch zusätzlich über [ntfy](https://ntfy.sh).
    der Schalter ausgegraut.
 3. **ntfy-Topic (optional):** Nachrichten gehen zusätzlich an dieses Topic auf dem ntfy-Server,
    den der Betreiber eingestellt hat. Installiere die ntfy-App und abonniere dasselbe Topic.
-   Wer das Topic kennt, kann mitlesen. Wähle deshalb einen langen, zufälligen Namen.
+   Wer das Topic kennt, kann mitlesen. Es braucht deshalb mindestens 16 Zeichen;
+   „Zufälliges Topic“ erzeugt einen passenden Namen.
 4. **Test:** schickt eine Testnachricht an alle deine Geräte und dein ntfy-Topic.
 
 Die Regeln gelten für alle Anlagen, die du siehst, auch geteilte. ReCT prüft einmal pro Minute.

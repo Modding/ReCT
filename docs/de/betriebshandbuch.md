@@ -74,6 +74,7 @@ Einstellungen in `.env`:
 | `ADMIN_PASSWORD` | – | Dessen Passwort. **Nach dem ersten Start leeren**: Es steht im Klartext in der Datei. |
 | `ALLOW_REGISTRATION` | `false` | Eigene Konten auf der Anmeldeseite erlauben |
 | `COOKIE_SECURE` | `true` | Session-Cookie nur über HTTPS. `false` nur für lokale Tests über HTTP. |
+| `CLIENT_IP_HEADER` | – | Header mit der Adresse des Besuchers, gesetzt vom Proxy: `CF-Connecting-IP` hinter Cloudflare, `X-Forwarded-For` hinter HAProxy/nginx. Damit sperrt die Anmeldung nach Fehlversuchen nur die Adresse des Angreifers, nicht den Benutzer für alle. Nur setzen, wenn Port 8021 ausschließlich über diesen Proxy erreichbar ist. |
 | `TZ` | `Europe/Berlin` | Zeitzone für die Tage im Verlauf |
 | `RETENTION_DAYS` | `365` | Tage, die 5-Minuten-Werte bleiben. Tageswerte bleiben immer. |
 | `WEB_PUBLISH` | `127.0.0.1:8021` | Wo Port 8021 veröffentlicht wird. `127.0.0.1` lassen, wenn der Proxy auf demselben Host läuft. |
@@ -81,6 +82,16 @@ Einstellungen in `.env`:
 Firewall: TCP 8899 für alle öffnen. 8021 nicht öffnen, nur der Reverse Proxy greift darauf zu.
 Auch Portscanner aus dem Internet verbinden sich mit 8899. ReCT verwirft alles, was kein
 gültiger Wechselrichter-Frame ist, und nimmt höchstens 10 Verbindungen pro IP an.
+
+Das Protokoll der Wechselrichter kennt keine Anmeldung: Jeder kann sich als beliebige
+Seriennummer ausgeben. ReCT begrenzt das so:
+
+- Werte einer Anlage kommen über eine Verbindung. Eine zweite Verbindung mit derselben
+  Seriennummer von einer anderen Adresse wird abgewiesen (im Log: „second connection … refused“).
+- Pro Adresse höchstens 3 neue Seriennummern am Tag. Anlagen ohne Benutzer, die 30 Tage nichts
+  geschickt haben, vergisst ReCT mitsamt ihren Daten.
+- Benutzer bekommen eine Anlage erst, wenn der Admin die Anfrage bestätigt
+  (siehe [Verwaltung](#verwaltung)).
 
 ## Reverse Proxy und Cloudflare
 
@@ -130,6 +141,8 @@ location / {
   die Content-Security-Policy von ReCT blockiert.
 - Der Hostname für die Wechselrichter muss **DNS only** bleiben: Cloudflare reicht kein rohes
   TCP auf Port 8899 durch.
+- `CLIENT_IP_HEADER=CF-Connecting-IP` setzen und am Proxy nur Verbindungen von
+  [Cloudflare-Adressen](https://www.cloudflare.com/ips/) annehmen, sonst lässt sich der Header fälschen.
 
 ## Wechselrichter umstellen
 
@@ -176,9 +189,9 @@ Du brauchst einen Rechner im selben Netz wie der Wechselrichter, mit Python 3.9 
    docker compose logs -f rect
    ```
 
-7. **Anlage hinzufügen** in der Web-App: Entweder fügt der Besitzer sie mit den
-   Seriennummern hinzu (siehe [Benutzerhandbuch](benutzerhandbuch.md#anlage-hinzufügen)),
-   oder der Admin weist sie zu.
+7. **Anlage hinzufügen** in der Web-App: Entweder stellt der Besitzer mit den
+   Seriennummern eine Anfrage (siehe [Benutzerhandbuch](benutzerhandbuch.md#anlage-hinzufügen))
+   und der Admin bestätigt sie, oder der Admin weist sie direkt zu.
 
 **Rückgängig machen:**
 
@@ -196,6 +209,12 @@ Admins finden „Verwaltung“ im Menü.
 
 **Benutzer.** Benutzer mit Passwort anlegen, Passwörter zurücksetzen, Benutzer löschen. Ein
 gelöschter Benutzer verliert alle seine API-Schlüssel.
+
+**Anfragen zum Hinzufügen.** Fügt ein Benutzer eine Anlage mit den Seriennummern hinzu,
+erscheint hier eine Anfrage; das Menü zeigt die Zahl der offenen Anfragen. Zu sehen sind
+Benutzer, Anlage, ob sie gerade verbunden ist, von welcher Adresse und seit wann ReCT sie kennt.
+Die Seriennummern kann jeder vorgeben, der sich als Wechselrichter mit Port 8899 verbindet.
+Bestätige deshalb nur Anfragen von Leuten, die du kennst und denen die Anlage gehört.
 
 **Anlagen zuweisen.** Neben dem Benutzer eine Anlage wählen und „Zuweisen“ klicken. Das × am
 Eintrag entfernt den Zugriff. Anlagen ohne Batterie lassen sich nur hier zuweisen, weil das
@@ -314,11 +333,13 @@ Verwende Name, Logo oder Farben von RCT Power oder anderen Firmen nicht ohne Erl
 beide nötig. Trag einen Link zu einer externen Seite ein oder den Text als HTML; ReCT liefert
 ihn dann unter `/legal/imprint` und `/legal/privacy` aus. Ein Link hat Vorrang vor HTML;
 beides leer blendet den Eintrag aus. Die Links stehen unten auf jeder Seite, auch vor der
-Anmeldung. Skripte im HTML werden nicht ausgeführt.
+Anmeldung. ReCT behält vom HTML nur Textauszeichnung (Überschriften, Absätze, Listen,
+Tabellen, Hervorhebungen, Links auf http(s), mailto und tel); Skripte, Stile, Formulare,
+Bilder und Attribute fallen weg.
 
 **Selbstregistrierung.** Mit `ALLOW_REGISTRATION=true` legen Leute ihr Konto selbst an. Sie
-sehen nur Anlagen, die sie mit den Seriennummern hinzufügen. Eine Anlage, die schon einen
-Besitzer hat, lässt sich so nicht übernehmen.
+sehen nur Anlagen, die der Admin ihnen nach einer Anfrage freigibt. Neue Konten sind auf 5 pro
+Stunde und Adresse begrenzt (ohne `CLIENT_IP_HEADER`: 5 pro Stunde insgesamt).
 
 ## Update
 

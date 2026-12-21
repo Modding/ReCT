@@ -341,8 +341,8 @@
     "minutes": "{n} minutes",
     "percent": "{n} %",
     "ntfy_topic": "ntfy topic (optional)",
-    "ntfy_placeholder": "e.g. rect-7f3k9q2x",
-    "ntfy_hint": "Messages also go to this topic on {server}. Anyone who knows the topic can read them, so pick a long random name.",
+    "ntfy_placeholder": "e.g. rect-7f3k9q2xm4hw8ze6",
+    "ntfy_hint": "Messages also go to this topic on {server}. Anyone who knows the topic can read them, so it needs at least 16 characters; best create a random name.",
     "save": "Save",
     "saved": "Notification settings saved",
     "test_card": "Test",
@@ -373,7 +373,8 @@
     "warn_string": "one PV string delivers clearly less",
     "report_month": "monthly report (on the 1st of each month)",
     "report_year": "yearly report (on 1 January)",
-    "not_enabled": "not enabled for your account"
+    "not_enabled": "not enabled for your account",
+    "ntfy_random": "Random topic"
   },
   "economics": {
     "prev": "Previous",
@@ -507,7 +508,7 @@
     "export_no_inverter": "Choose at least one system.",
     "export_range": "The start date is after the end date.",
     "notify_disabled": "Notifications are not enabled for your account.",
-    "ntfy_topic_invalid": "The ntfy topic may only contain letters, digits, - and _ (at most 64).",
+    "ntfy_topic_invalid": "The ntfy topic needs 16 to 64 characters: letters, digits, - and _.",
     "push_endpoint_invalid": "This browser uses an unknown push service.",
     "push_limit": "You have notifications on too many devices. Turn them off on an old device first.",
     "notify_no_channel": "No device or ntfy topic received the message. Turn on notifications for this device first.",
@@ -537,7 +538,11 @@
     "reports_disabled": "Reports are not enabled for your account.",
     "invalid_location": "Check the location (latitude −90 to 90, longitude −180 to 180).",
     "invalid_arrays": "Check the PV arrays (kWp, tilt 0–90°, azimuth 0–360°, losses 0–50 %).",
-    "request_not_found": "This request no longer exists."
+    "request_not_found": "This request no longer exists.",
+    "busy": "The server is busy. Please try again in a moment.",
+    "request_too_large": "The request is too large.",
+    "too_many_tariffs": "Too many tariffs for this system. Delete old entries.",
+    "too_many_prices": "Too many uploaded prices for this system. Delete the price file and upload a shorter period."
   },
   "forecast": {
     "title": "PV forecast",

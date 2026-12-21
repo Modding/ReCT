@@ -47,6 +47,8 @@ MARKET_URLS = {
 MAX_WINDOWS = 6
 MAX_PRICE = 1000.0  # ct/kWh; anything above is a typo
 MAX_CSV_ROWS = 50_000
+MAX_CSV_PRICES = 250_000  # uploaded prices per system: 7 years of 15-minute prices
+MIN_GAP_S = 300  # between two updates, however often settings are saved
 MARKET_REFRESH_S = 3 * 3600
 MARKET_CHUNK_DAYS = 31
 MARKET_MAX_CHUNKS = 13  # per run: one year of backfill, well within the aWATTar fair use
@@ -189,6 +191,8 @@ def store_prices(db: Database, source: str, rows: list[tuple[int, int, float]]) 
             "INSERT OR REPLACE INTO prices (source, start, end, price) VALUES (?, ?, ?, ?)",
             [(source, start, end, price) for start, end, price in rows],
         )
+        if source.startswith("csv:") and db.one("SELECT COUNT(*) AS n FROM prices WHERE source = ?", source)["n"] > MAX_CSV_PRICES:
+            raise Invalid("too_many_prices")  # uploads of many years would fill the disk
         db.run("COMMIT")
     except Exception:
         db.run("ROLLBACK")
@@ -460,6 +464,7 @@ class MarketPrices:
 
     async def run(self) -> None:
         while True:
+            started = time.monotonic()
             try:
                 await self.update()
             except Exception as exc:
@@ -469,6 +474,8 @@ class MarketPrices:
                 await asyncio.wait_for(self.wakeup.wait(), MARKET_REFRESH_S)
             except asyncio.TimeoutError:
                 pass
+            # Saving settings wakes this up; repeated saves must not flood the external service.
+            await asyncio.sleep(max(0.0, started + MIN_GAP_S - time.monotonic()))
 
     async def close(self) -> None:
         if self.session is not None:

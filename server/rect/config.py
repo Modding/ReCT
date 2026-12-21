@@ -20,6 +20,10 @@ ADMIN_USERNAME = os.environ.get("ADMIN_USERNAME", "admin").strip()
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "")
 ALLOW_REGISTRATION = _bool("ALLOW_REGISTRATION", False)
 COOKIE_SECURE = _bool("COOKIE_SECURE", True)
+# Header with the client's address, set by the reverse proxy (e.g. CF-Connecting-IP behind
+# Cloudflare, X-Forwarded-For behind HAProxy). Empty: the TCP peer. Only set it if the web
+# port is reachable through that proxy alone, else clients can fake their address.
+CLIENT_IP_HEADER = os.environ.get("CLIENT_IP_HEADER", "").strip()
 # Contact sent to the push services with every Web Push message (VAPID "sub"):
 # mailto:you@example.org or https://your-host (no path). See notify.push_contact().
 PUSH_CONTACT = os.environ.get("PUSH_CONTACT", "").strip()

@@ -151,6 +151,11 @@ Conditions:
   that person to share it with you, or ask the admin.
 - After five wrong attempts you have to wait 15 minutes.
 
+With the numbers you send a **request**. The admin approves it; then you see the system.
+Until then it is listed under "Open requests", where you can also withdraw it. The reason:
+anyone who connects to the server as an inverter can claim these serial numbers. If your
+account is an admin account, the system is added at once.
+
 ## Share a system
 
 <img src="../images/en/share.png" width="300" alt="Share a system">
@@ -304,7 +309,7 @@ optionally via [ntfy](https://ntfy.sh).
    switch is greyed out.
 3. **ntfy topic (optional):** messages also go to this topic on the ntfy server the operator
    set. Install the ntfy app and subscribe to the same topic. Anyone who knows the topic can
-   read along, so choose a long random name.
+   read along, so it needs at least 16 characters; "Random topic" creates a suitable name.
 4. **Test:** sends a test message to all your devices and your ntfy topic.
 
 The rules apply to all systems you see, also shared ones. ReCT checks once a minute.

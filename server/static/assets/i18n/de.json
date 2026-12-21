@@ -341,8 +341,8 @@
     "minutes": "{n} Minuten",
     "percent": "{n} %",
     "ntfy_topic": "ntfy-Topic (optional)",
-    "ntfy_placeholder": "z. B. rect-7f3k9q2x",
-    "ntfy_hint": "Nachrichten gehen zusätzlich an dieses Topic auf {server}. Wer das Topic kennt, kann mitlesen. Wähle deshalb einen langen, zufälligen Namen.",
+    "ntfy_placeholder": "z. B. rect-7f3k9q2xm4hw8ze6",
+    "ntfy_hint": "Nachrichten gehen zusätzlich an dieses Topic auf {server}. Wer das Topic kennt, kann mitlesen. Es braucht deshalb mindestens 16 Zeichen; am besten einen zufälligen Namen erzeugen.",
     "save": "Speichern",
     "saved": "Benachrichtigungen gespeichert",
     "test_card": "Test",
@@ -373,7 +373,8 @@
     "warn_string": "ein PV-String deutlich weniger liefert",
     "report_month": "Monatsbericht (am 1. jedes Monats)",
     "report_year": "Jahresbericht (am 1. Januar)",
-    "not_enabled": "für dein Konto nicht freigeschaltet"
+    "not_enabled": "für dein Konto nicht freigeschaltet",
+    "ntfy_random": "Zufälliges Topic"
   },
   "economics": {
     "prev": "Zurück",
@@ -507,7 +508,7 @@
     "export_no_inverter": "Mindestens eine Anlage wählen.",
     "export_range": "Das Startdatum liegt nach dem Enddatum.",
     "notify_disabled": "Benachrichtigungen sind für dein Konto nicht freigeschaltet.",
-    "ntfy_topic_invalid": "Das ntfy-Topic darf nur Buchstaben, Ziffern, - und _ enthalten (höchstens 64).",
+    "ntfy_topic_invalid": "Das ntfy-Topic braucht 16 bis 64 Zeichen: Buchstaben, Ziffern, - und _.",
     "push_endpoint_invalid": "Dieser Browser nutzt einen unbekannten Push-Dienst.",
     "push_limit": "Du hast Benachrichtigungen auf zu vielen Geräten. Schalte sie zuerst auf einem alten Gerät aus.",
     "notify_no_channel": "Kein Gerät und kein ntfy-Topic hat die Nachricht bekommen. Schalte Benachrichtigungen zuerst für dieses Gerät ein.",
@@ -537,7 +538,11 @@
     "reports_disabled": "Berichte sind für dein Konto nicht freigeschaltet.",
     "invalid_location": "Standort prüfen (Breitengrad −90 bis 90, Längengrad −180 bis 180).",
     "invalid_arrays": "PV-Felder prüfen (kWp, Neigung 0–90°, Ausrichtung 0–360°, Verluste 0–50 %).",
-    "request_not_found": "Diese Anfrage gibt es nicht mehr."
+    "request_not_found": "Diese Anfrage gibt es nicht mehr.",
+    "busy": "Der Server ist gerade ausgelastet. Bitte gleich noch einmal versuchen.",
+    "request_too_large": "Die Anfrage ist zu groß.",
+    "too_many_tariffs": "Zu viele Tarife für diese Anlage. Lösche alte Einträge.",
+    "too_many_prices": "Zu viele hochgeladene Preise für diese Anlage. Lösche die Preisdatei und lade einen kürzeren Zeitraum hoch."
   },
   "forecast": {
     "title": "PV-Prognose",

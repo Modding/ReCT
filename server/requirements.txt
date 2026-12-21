@@ -1,5 +1,6 @@
-aiohttp>=3.9,<4
+aiohttp>=3.14.5,<4
 rctclient==0.0.3
 tzdata
-pywebpush>=2.0,<3
-pillow>=11,<13
+pywebpush>=2.5,<3
+requests>=2.34,<3
+pillow>=13,<14

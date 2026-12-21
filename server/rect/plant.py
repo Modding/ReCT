@@ -21,6 +21,7 @@ from .db import Database
 log = logging.getLogger("rect.plant")
 
 MAX_ARRAYS = 6
+MIN_GAP_S = 300  # between two updates, however often settings are saved
 REFRESH_S = 3600
 PAST_DAYS = 2  # recent hours are overwritten with the later, better runs
 FORECAST_DAYS = 3
@@ -88,6 +89,13 @@ def save_setup(db: Database, sn: str, setup: dict) -> None:
 def delete_setup(db: Database, sn: str) -> None:
     db.run("DELETE FROM plant_setup WHERE sn = ?", sn)
     db.run("DELETE FROM pvgis WHERE sn = ?", sn)
+
+
+def describe(exc: Exception) -> str:
+    """For the log: an HTTP error carries the URL, and with it the Open-Meteo key."""
+    if isinstance(exc, aiohttp.ClientResponseError):
+        return f"HTTP {exc.status}"
+    return type(exc).__name__ if isinstance(exc, aiohttp.ClientError) else str(exc)
 
 
 class Weather:
@@ -166,7 +174,7 @@ class Weather:
                 for ts, value in watts.items():
                     self.db.run("INSERT OR REPLACE INTO forecast (sn, ts, watts) VALUES (?, ?, ?)", sn, ts, value)
             except Exception as exc:
-                log.warning("forecast for %s: %s", sn, exc)
+                log.warning("forecast for %s: %s", sn, describe(exc))
             if self.db.one("SELECT 1 FROM pvgis WHERE sn = ?", sn) is None:
                 try:
                     months = await self.fetch_pvgis(setup)
@@ -174,10 +182,11 @@ class Weather:
                         for month, kwh in months.items():
                             self.db.run("INSERT OR REPLACE INTO pvgis (sn, month, kwh) VALUES (?, ?, ?)", sn, month, kwh)
                 except Exception as exc:
-                    log.warning("expected yield for %s: %s", sn, exc)
+                    log.warning("expected yield for %s: %s", sn, describe(exc))
 
     async def run(self) -> None:
         while True:
+            started = time.monotonic()
             try:
                 await self.update()
             except Exception:
@@ -187,6 +196,8 @@ class Weather:
                 await asyncio.wait_for(self.wakeup.wait(), REFRESH_S)
             except asyncio.TimeoutError:
                 pass
+            # Saving settings wakes this up; repeated saves must not flood the external service.
+            await asyncio.sleep(max(0.0, started + MIN_GAP_S - time.monotonic()))
 
     async def close(self) -> None:
         if self.session is not None:

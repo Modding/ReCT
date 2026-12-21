@@ -48,7 +48,7 @@ function has(key) {
 function t(key, vars = {}) {
   let text = lookup(strings, key);
   if (typeof text !== "string") text = lookup(fallback, key);
-  if (typeof text !== "string") return key;
+  if (typeof text !== "string") return esc(key);
   return text.replace(/\{(\w+)\}/g, (match, name) => (name in vars ? vars[name] : match));
 }
 
@@ -1090,10 +1090,11 @@ async function renderNotify() {
         <label class="check"><input name="faults" type="checkbox"${p.faults ? " checked" : ""}> ${t("notify.faults")}</label>
         <label>${t("notify.soc")}<select name="soc_below">${options(res.soc_choices, p.soc_below, (n) => t("notify.percent", { n }))}</select></label>
         ${Object.entries(res.switches)
-          .map(([k, allowed]) => `<label class="check${allowed ? "" : " muted"}"><input name="${k}" type="checkbox"${p[k] && allowed ? " checked" : ""}${allowed ? "" : " disabled"}> ${t(`notify.${k}`)}${allowed ? "" : ` <small>(${t("notify.not_enabled")})</small>`}</label>`)
+          .map(([k, allowed]) => `<label class="check${allowed ? "" : " muted"}"><input name="${k}" type="checkbox" data-switch${p[k] && allowed ? " checked" : ""}${allowed ? "" : " disabled"}> ${t(`notify.${k}`)}${allowed ? "" : ` <small>(${t("notify.not_enabled")})</small>`}</label>`)
           .join("")}
         ${res.ntfy_server
-          ? `<label>${t("notify.ntfy_topic")}<input name="ntfy_topic" value="${esc(p.ntfy_topic)}" maxlength="64" pattern="[A-Za-z0-9_\-]{1,64}" autocomplete="off" placeholder="${esc(t("notify.ntfy_placeholder"))}"></label>
+          ? `<label>${t("notify.ntfy_topic")}<input name="ntfy_topic" value="${esc(p.ntfy_topic)}" maxlength="64" pattern="[A-Za-z0-9_\-]{16,64}" autocomplete="off" placeholder="${esc(t("notify.ntfy_placeholder"))}"></label>
+             <button class="btn small" type="button" data-action="ntfy-random">${t("notify.ntfy_random")}</button>
              <p class="muted hint">${t("notify.ntfy_hint", { server: esc(res.ntfy_server) })}</p>`
           : ""}
         <button class="btn primary" type="submit">${t("notify.save")}</button>
@@ -1905,7 +1906,7 @@ const forms = {
         offline_min: Number(data.offline_min),
         faults: form.elements.faults.checked,
         soc_below: Number(data.soc_below),
-        ...Object.fromEntries(["warn_iso", "warn_string", "report_month", "report_year"].map((k) => [k, Boolean(form.elements[k] && form.elements[k].checked)])),
+        ...Object.fromEntries(Array.from(form.querySelectorAll("input[data-switch]"), (el) => [el.name, el.checked])),
         ntfy_topic: data.ntfy_topic || "",
         lang: state.lang,
       },
@@ -2030,6 +2031,17 @@ const actions = {
   },
   async logout() {
     closeStream();
+    // This device stops getting the account's notifications, and forgets the last system.
+    try {
+      const sub = "serviceWorker" in navigator ? await currentSubscription() : null;
+      if (sub) {
+        await api("/api/notify/unsubscribe", { method: "POST", body: { endpoint: sub.endpoint } });
+        await sub.unsubscribe();
+      }
+    } catch {
+      // logging out must work without push
+    }
+    localStorage.removeItem("rect.sn");
     await api("/api/logout", { method: "POST" });
     state.me = null;
     renderLogin();
@@ -2056,6 +2068,11 @@ const actions = {
     const select = document.querySelector(`select[data-link-select="${el.dataset.user}"]`);
     await api("/api/admin/links", { method: "POST", body: { user_id: Number(el.dataset.user), sn: select.value } });
     await refreshAfterAdminChange();
+  },
+  "ntfy-random"(el) {
+    const chars = "abcdefghijkmnopqrstuvwxyz23456789";
+    const bytes = crypto.getRandomValues(new Uint8Array(20));
+    el.form.elements.ntfy_topic.value = "rect-" + Array.from(bytes, (b) => chars[b % chars.length]).join("");
   },
   async "pair-cancel"(el) {
     await api(`/api/pair/${encodeURIComponent(el.dataset.sn)}`, { method: "DELETE" });
@@ -2259,6 +2276,18 @@ document.addEventListener("change", (event) => {
         toast(t("economics.csv_done", { n: F0.format(res.rows) }));
         return renderEconomics();
       })
+      .catch((err) => toast(err.message));
+  } else if (el.dataset.change === "brand-logo" && el.files.length) {
+    const file = el.files[0];
+    el.value = "";
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => reject(new Error(t("errors.brand_logo_invalid")));
+      reader.readAsDataURL(file);
+    })
+      .then((image) => api("/api/admin/brand/logo", { method: "POST", body: { image } }))
+      .then(() => location.reload())
       .catch((err) => toast(err.message));
   } else if (el.dataset.change === "slave-history" && el.files.length) {
     const file = el.files[0];

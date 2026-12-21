@@ -73,6 +73,7 @@ Settings in `.env`:
 | `ADMIN_PASSWORD` | – | Its password. **Empty it after the first start**: it is stored in plain text. |
 | `ALLOW_REGISTRATION` | `false` | Let people create their own account on the sign-in page |
 | `COOKIE_SECURE` | `true` | Session cookie over HTTPS only. `false` only for local tests over HTTP. |
+| `CLIENT_IP_HEADER` | – | Header with the visitor's address, set by the proxy: `CF-Connecting-IP` behind Cloudflare, `X-Forwarded-For` behind HAProxy/nginx. Then failed sign-ins only lock the attacker's address, not the user for everyone. Only set it if port 8021 is reachable through this proxy alone. |
 | `TZ` | `Europe/Berlin` | Time zone for days in the history |
 | `RETENTION_DAYS` | `365` | Days to keep the 5-minute values. Day totals are kept forever. |
 | `WEB_PUBLISH` | `127.0.0.1:8021` | Where port 8021 is published. Keep `127.0.0.1` if the proxy runs on the same host. |
@@ -80,6 +81,16 @@ Settings in `.env`:
 Firewall: open TCP 8899 to everybody. Do not open 8021; only the reverse proxy reaches it.
 Port scanners from the internet will connect to 8899 too. ReCT drops anything that is not a
 valid inverter frame and accepts at most 10 connections per IP.
+
+The inverters' protocol has no authentication: anyone can claim any serial number. ReCT limits
+this:
+
+- Values of a system come over one connection. A second connection with the same serial
+  number from another address is refused (log: "second connection … refused").
+- At most 3 new serial numbers per address and day. Systems without a user that sent nothing
+  for 30 days are forgotten together with their data.
+- Users get a system only after the admin approves their request (see
+  [Administration](#administration)).
 
 ## Reverse proxy and Cloudflare
 
@@ -129,6 +140,8 @@ location / {
   Content Security Policy of ReCT blocks.
 - The host name for the inverters must stay **DNS only**: Cloudflare does not pass raw TCP on
   port 8899.
+- Set `CLIENT_IP_HEADER=CF-Connecting-IP` and let the proxy accept connections from
+  [Cloudflare addresses](https://www.cloudflare.com/ips/) only; otherwise the header can be faked.
 
 ## Redirect the inverter
 
@@ -173,8 +186,9 @@ You need a computer in the same network as the inverter, with Python 3.9 or newe
    docker compose logs -f rect
    ```
 
-7. **Add the system** in the web app: either the owner adds it with the serial numbers (see
-   the [user guide](user-guide.md#add-a-system)) or the admin assigns it.
+7. **Add the system** in the web app: either the owner sends a request with the serial
+   numbers (see the [user guide](user-guide.md#add-a-system)) and the admin approves it, or the
+   admin assigns it directly.
 
 **Undo:**
 
@@ -192,6 +206,12 @@ Admins find "Administration" in the menu.
 
 **Users.** Create users with a password, reset passwords, delete users. A deleted user loses
 all their API keys.
+
+**Requests to add a system.** When a user adds a system with the serial numbers, a request
+appears here; the menu shows the number of open requests. It lists the user, the system,
+whether it is connected, from which address, and since when ReCT knows it. Anyone who
+connects to port 8899 as an inverter can claim these serial numbers, so only approve requests
+from people you know and who own the system.
 
 **Assign systems.** Choose a system next to the user and click "Assign". The × on a chip
 removes the access. Systems without a battery can only be assigned here, because adding a
@@ -302,11 +322,13 @@ colours of RCT Power or other companies without permission.
 **Legal notice and privacy policy.** For an instance used by others, German law usually
 requires both. Enter a link to an external page, or the text as HTML; ReCT then serves it at
 `/legal/imprint` and `/legal/privacy`. A link wins over HTML; both empty hides the entry. The
-links appear at the bottom of every page, also before sign-in. Scripts in the HTML do not run.
+links appear at the bottom of every page, also before sign-in. ReCT keeps only text markup
+of the HTML (headings, paragraphs, lists, tables, emphasis, links to http(s), mailto and tel);
+scripts, styles, forms, images and attributes are dropped.
 
 **Self-registration.** With `ALLOW_REGISTRATION=true`, people create their own account. They
-only see systems they add with the serial numbers. A system that already has an owner cannot
-be taken over this way.
+only see systems the admin grants them after a request. New accounts are limited to 5 per
+hour and address (without `CLIENT_IP_HEADER`: 5 per hour in total).
 
 ## Update
 

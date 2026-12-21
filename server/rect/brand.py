@@ -25,6 +25,7 @@ MAX_FOOTER_LEN = 200
 MAX_LOGO_BYTES = 3 * 1024 * 1024
 MIN_LOGO_PX = 128
 MAX_LOGO_PX = 4000
+LOGO_FORMATS = ("PNG", "JPEG", "WEBP")
 COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 MODES = ("light", "dark")
 COLOR_KEYS = ("bg", "card", "text")
@@ -240,13 +241,13 @@ def process_logo(raw: bytes, accent: str, card: str) -> None:
     SVG could carry scripts. Every file is encoded anew, without metadata. Runs in a
     worker thread: no database access here."""
     try:
-        with Image.open(io.BytesIO(raw)) as probe:
-            if probe.format not in ("PNG", "JPEG", "WEBP"):
+        with Image.open(io.BytesIO(raw), formats=LOGO_FORMATS) as probe:  # no other decoders run
+            if probe.format not in LOGO_FORMATS:
                 raise Invalid("brand_logo_invalid")
             if max(probe.size) > MAX_LOGO_PX:
                 raise Invalid("brand_logo_size")
             probe.verify()
-        img = Image.open(io.BytesIO(raw))
+        img = Image.open(io.BytesIO(raw), formats=LOGO_FORMATS)
         img.load()
     except (UnidentifiedImageError, OSError, SyntaxError, Image.DecompressionBombError):
         raise Invalid("brand_logo_invalid") from None

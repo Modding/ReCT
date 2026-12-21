@@ -309,6 +309,30 @@ async def main():
             await client.post("/api/login", json={"username": "papa", "password": "bad"})
         r = await client.post("/api/login", json={"username": "papa", "password": "papapass1"})
         check(r.status == 429, "login limiter blocks after 5 failures")
+        # with a proxy header, a name is only locked for the failing address
+        from rect import web as web_mod
+        saved_header, config.CLIENT_IP_HEADER = config.CLIENT_IP_HEADER, "X-Forwarded-For"
+        try:
+            async with TestClient(TestServer(make_app(db, hub))) as other:
+                attacker = {"X-Forwarded-For": "9.9.9.9"}
+                for _ in range(5):
+                    await other.post("/api/login", json={"username": "admin", "password": "bad"}, headers=attacker)
+                r = await other.post("/api/login", json={"username": "admin", "password": "adminpass1"}, headers=attacker)
+                check(r.status == 429, "locked for the failing address")
+                r = await other.post("/api/login", json={"username": "admin", "password": "adminpass1"},
+                                     headers={"X-Forwarded-For": "9.9.9.9, 1.1.1.1"})
+                check(r.status == 200, "admin still logs in from another address (last proxy entry counts)")
+                for i in range(20):
+                    await other.post("/api/login", json={"username": f"x{i}", "password": "bad"}, headers={"X-Forwarded-For": "8.8.4.4"})
+                r = await other.post("/api/login", json={"username": "papa", "password": "papapass1"}, headers={"X-Forwarded-For": "8.8.4.4"})
+                check(r.status == 429, "address blocked after many failures over all names")
+                r = await other.post("/api/login", json={"username": "admin", "password": "x" * 300})
+                check(r.status == 401, "overlong password refused without hashing")
+                big = {"username": "admin", "password": "x" * (web_mod.MAX_JSON + 10)}
+                r = await other.post("/api/login", json=big)
+                check(r.status == 413, "large body refused")
+        finally:
+            config.CLIENT_IP_HEADER = saved_header
 
     # rehash: an account with an old 2^14 hash gets the current parameters on login
     import hashlib, secrets, time as _t
@@ -424,7 +448,7 @@ async def main():
     # API keys: admin mode, per-user access, scope, formats, lock and delete
     async with TestClient(TestServer(make_app(db, hub))) as admin, TestClient(TestServer(make_app(db, hub))) as papa:
         await admin.post("/api/login", json={"username": "admin", "password": "adminpass1"})
-        login_limiter.reset("papa")  # blocked by the limiter test above
+        login_limiter.reset("papa|")  # blocked by the limiter test above
         await papa.post("/api/login", json={"username": "papa", "password": "papapass1"})
         papa_id = db.one("SELECT id FROM users WHERE username = 'papa'")["id"]
         me = await (await papa.get("/api/me")).json()
@@ -641,7 +665,7 @@ async def main():
           and not notify_mod.push_endpoint_ok("https://127.0.0.1/x"), "push endpoints limited to the browser push services")
     async with TestClient(TestServer(make_app(db, hub, notifier))) as admin:
         await admin.post("/api/login", json={"username": "admin", "password": "adminpass1"})
-        rules = {"offline_min": 15, "faults": True, "soc_below": 20, "ntfy_topic": "rect-test", "lang": "de"}
+        rules = {"offline_min": 15, "faults": True, "soc_below": 20, "ntfy_topic": "rect-test-0123456789", "lang": "de"}
         r = await admin.post("/api/notify", json=rules)
         check(r.status == 403 and (await r.json())["error"] == "notify_disabled", "notify off by default")
         await admin.post("/api/admin/notify", json={"mode": "all"})
@@ -672,7 +696,7 @@ async def main():
         await notifier.check()
         faults = [m for m in sent if m[0] == "push"]
         check(len(sent) == 2 and "Fehler" in faults[0][1] and "64" in faults[0][2] and "67" in faults[0][2], f"faults notified once per channel {sent}")
-        check(sent[1][3:] == ("https://ntfy.example.org", "rect-test"), "ntfy gets the same message")
+        check(sent[1][3:] == ("https://ntfy.example.org", "rect-test-0123456789"), "ntfy gets the same message")
         sent.clear()
         await notifier.check()
         check(sent == [], "active faults not repeated")

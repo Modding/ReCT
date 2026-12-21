@@ -276,6 +276,18 @@ class Database:
             "SELECT sn, UPPER(bms_sn) FROM inverters WHERE bms_sn != ''"
         )
 
+    @classmethod
+    def reader(cls, path: Path) -> "Database":
+        """A read-only connection of its own, for work in a worker thread."""
+        db = cls.__new__(cls)
+        db.path = Path(path)
+        db.conn = sqlite3.connect(db.path.resolve().as_uri() + "?mode=ro", uri=True)
+        db.conn.row_factory = sqlite3.Row
+        return db
+
+    def close(self) -> None:
+        self.conn.close()
+
     def q(self, sql: str, *args) -> list[sqlite3.Row]:
         return self.conn.execute(sql, args).fetchall()
 

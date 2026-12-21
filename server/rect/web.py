@@ -8,6 +8,7 @@ Meant to run behind a TLS-terminating reverse proxy.
 import asyncio
 import hashlib
 import html
+import ipaddress
 import json
 import logging
 import mimetypes
@@ -18,18 +19,19 @@ from pathlib import Path
 
 from aiohttp import web
 
-from . import access, apikeys, auth, brand, config, economics, export, history, insights, notify, plant, slave_history
+from . import access, apikeys, auth, brand, config, economics, export, history, htmlclean, insights, notify, plant, slave_history
 from .db import Database
 from .live import BUCKET_S, DAILY_FIELDS, SAMPLE_FIELDS, SN_RE, Hub, Inverter, day_bounds
 
 log = logging.getLogger("rect.web")
 
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
-COOKIE = "rect_session"
+# __Host-: the browser only accepts it over HTTPS, for the whole host and from this host alone.
+COOKIE = "__Host-rect_session" if config.COOKIE_SECURE else "rect_session"
 SESSION_TTL_S = 30 * 86400
 KEEPALIVE_S = 20  # below the 100 s idle timeout of Cloudflare
 USERNAME_RE = re.compile(r"^[A-Za-z0-9_.@-]{3,64}$")
-MONTH_RE = re.compile(r"^\d{4}-\d{2}$")
+MONTH_RE = re.compile(r"^20\d\d-(0[1-9]|1[0-2])$")  # years 2000-2099 only, as in DATE_RE and PERIOD_RE
 LEGAL_KINDS = ("imprint", "privacy")
 MAX_LEGAL_HTML = 50_000
 URL_RE = re.compile(r"^https?://[^\s<>\"']{3,500}$")
@@ -50,6 +52,11 @@ WEATHER = web.AppKey("weather", plant.Weather)
 USER_COLUMNS = "u.id, u.username, u.is_admin, " + ", ".join(f"u.{f}_enabled" for f in access.FEATURES)
 
 login_limiter = auth.Limiter(max_failures=5, window_s=300)
+# Failed logins per client address over all user names (only with a public address, see client_ip).
+login_ip_limiter = auth.Limiter(max_failures=20, window_s=900)
+register_limiter = auth.Limiter(max_failures=5, window_s=3600)  # new accounts per address and hour
+password_limiter = auth.Limiter(max_failures=5, window_s=900)  # wrong current passwords per user
+share_limiter = auth.Limiter(max_failures=20, window_s=600)  # share requests per user
 pair_limiter = auth.Limiter(max_failures=5, window_s=900)
 # Requests per API key and minute; the inverter sends new values every 20 s anyway.
 api_limiter = auth.Limiter(max_failures=60, window_s=60)
@@ -58,9 +65,38 @@ export_limiter = auth.Limiter(max_failures=10, window_s=600)
 # Test notifications per user and 10 minutes.
 notify_test_limiter = auth.Limiter(max_failures=5, window_s=600)
 _export_slots = asyncio.Semaphore(2)
-_report_slots = asyncio.Semaphore(2)  # economics reports, built in worker threads
-PERIOD_RE = re.compile(r"^\d{4}(-(0[1-9]|1[0-2]))?$")
-DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_report_slots = asyncio.Semaphore(2)  # reports over many 5-minute values, built in worker threads
+report_limiter = auth.Limiter(max_failures=30, window_s=600)  # such reports per user and 10 minutes
+edit_limiter = auth.Limiter(max_failures=30, window_s=600)  # saved tariffs, prices and setups per user
+MAX_TARIFFS = 50  # per system
+
+
+async def in_worker(request: web.Request, user, func, *args):
+    """Runs a heavy read in a worker thread with a read-only connection, limited per user."""
+    key = str(user["id"])
+    if report_limiter.blocked(key):
+        raise ApiError(429, "too_many_requests")
+    report_limiter.fail(key)
+    path = request.app[DB].path
+
+    def work():
+        db = Database.reader(path)
+        try:
+            return func(db, *args)
+        finally:
+            db.close()
+
+    async with _report_slots:
+        return await asyncio.get_running_loop().run_in_executor(None, work)
+
+
+def count_edit(user) -> None:
+    key = str(user["id"])
+    if edit_limiter.blocked(key):
+        raise ApiError(429, "too_many_requests")
+    edit_limiter.fail(key)
+PERIOD_RE = re.compile(r"^20\d\d(-(0[1-9]|1[0-2]))?$")
+DATE_RE = re.compile(r"^20\d\d-\d{2}-\d{2}$")
 
 mimetypes.add_type("application/manifest+json", ".webmanifest")
 
@@ -83,22 +119,39 @@ async def middleware(request: web.Request, handler):
         response = await handler(request)
     except ApiError as exc:
         response = web.json_response({"error": exc.code}, status=exc.status)
+    except web.HTTPException as exc:  # not found, method not allowed, ...: with the same headers
+        response = web.Response(status=exc.status, reason=exc.reason, text=exc.text, headers=exc.headers)
     if not response.prepared:
-        headers = response.headers
-        headers.setdefault("X-Content-Type-Options", "nosniff")
-        headers.setdefault("Referrer-Policy", "same-origin")
-        headers.setdefault("X-Frame-Options", "DENY")
-        headers.setdefault("Content-Security-Policy", CSP)
-        headers.setdefault("Cache-Control", "no-store" if is_api else "no-cache")
+        secure_headers(response.headers, "no-store" if is_api else "no-cache")
     return response
+
+
+def secure_headers(headers, cache: str) -> None:
+    """Set on every response; streamed responses call it before they start."""
+    headers.setdefault("X-Content-Type-Options", "nosniff")
+    headers.setdefault("Referrer-Policy", "same-origin")
+    headers.setdefault("X-Frame-Options", "DENY")
+    headers.setdefault("Content-Security-Policy", CSP)
+    headers.setdefault("Cache-Control", cache)
+    if config.COOKIE_SECURE:  # served over HTTPS: browsers keep to it
+        headers.setdefault("Strict-Transport-Security", "max-age=31536000")
 
 
 # -- helpers ----------------------------------------------------------------
 
 
-async def read_json(request: web.Request) -> dict:
+MAX_JSON = 256 * 1024  # request bodies; uploads (logo, prices, slave history) up to client_max_size
+UPLOAD_JSON = 4 * 1024 * 1024
+
+
+async def read_json(request: web.Request, max_bytes: int = MAX_JSON) -> dict:
+    if request.content_length is not None and request.content_length > max_bytes:
+        raise ApiError(413, "request_too_large")
+    body = await request.content.read(max_bytes + 1)
+    if len(body) > max_bytes:
+        raise ApiError(413, "request_too_large")
     try:
-        data = await request.json()
+        data = json.loads(body)
     except ValueError:
         raise ApiError(400, "invalid_request") from None
     if not isinstance(data, dict):
@@ -111,18 +164,50 @@ def text(data: dict, key: str) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
-# Each scrypt run needs 128 MiB; never run more than two at once.
+# Each scrypt run needs 128 MiB; never run more than two at once, and refuse when many wait.
 _hash_slots = asyncio.Semaphore(2)
+MAX_HASH_WAITING = 16
+_hash_waiting = 0
+
+
+async def _hashing(func, *args):
+    global _hash_waiting
+    if _hash_waiting >= MAX_HASH_WAITING:
+        raise ApiError(503, "busy")
+    _hash_waiting += 1
+    try:
+        async with _hash_slots:
+            return await asyncio.get_running_loop().run_in_executor(None, func, *args)
+    finally:
+        _hash_waiting -= 1
 
 
 async def hash_password(password: str) -> str:
-    async with _hash_slots:
-        return await asyncio.get_running_loop().run_in_executor(None, auth.hash_password, password)
+    return await _hashing(auth.hash_password, password)
 
 
 async def verify_password(password: str, stored: str) -> bool:
-    async with _hash_slots:
-        return await asyncio.get_running_loop().run_in_executor(None, auth.verify_password, password, stored)
+    return await _hashing(auth.verify_password, password, stored)
+
+
+def client_ip(request: web.Request) -> str:
+    """The client's address: from CLIENT_IP_HEADER (the last entry the proxy added), else the TCP peer."""
+    if config.CLIENT_IP_HEADER:
+        value = request.headers.get(config.CLIENT_IP_HEADER, "").split(",")[-1].strip()
+        try:
+            return str(ipaddress.ip_address(value))
+        except ValueError:
+            pass
+    return request.remote or ""
+
+
+def public_ip(request: web.Request) -> str:
+    """The client's address if it tells clients apart; behind an unconfigured proxy all share one."""
+    ip = client_ip(request)
+    try:
+        return ip if ipaddress.ip_address(ip).is_global else ""
+    except ValueError:
+        return ""
 
 
 def check_new_password(password) -> str:
@@ -268,10 +353,10 @@ async def get_config(request: web.Request) -> web.Response:
 
 async def legal_page(request: web.Request) -> web.Response:
     """Imprint or privacy policy as entered by the admin. Public: required without login.
-    The HTML comes from the admin; the CSP blocks scripts and inline styles in it."""
+    The HTML comes from the admin; it is filtered (htmlclean) and the CSP blocks scripts."""
     kind = request.match_info["kind"]
     db = request.app[DB]
-    content = db.setting(f"legal.{kind}.html") if kind in LEGAL_KINDS else ""
+    content = htmlclean.clean(db.setting(f"legal.{kind}.html")) if kind in LEGAL_KINDS else ""
     if not content:
         raise web.HTTPNotFound()
     s = brand.settings(db)
@@ -291,13 +376,21 @@ async def login(request: web.Request) -> web.Response:
     data = await read_json(request)
     username = text(data, "username")
     password = data.get("password") if isinstance(data.get("password"), str) else ""
-    key = username.lower()
-    if login_limiter.blocked(key):
+    ip = public_ip(request)
+    # With a known client address a user name is only locked for that address,
+    # so nobody can lock out the admin from elsewhere.
+    key = f"{username.lower()[:64]}|{ip}"
+    if login_limiter.blocked(key) or (ip and login_ip_limiter.blocked(ip)):
         raise ApiError(429, "too_many_attempts")
     row = request.app[DB].one("SELECT id, password_hash FROM users WHERE username = ?", username)
-    valid = await verify_password(password, row["password_hash"] if row else auth.DUMMY_HASH)
+    if len(password) > MAX_PASSWORD_LEN:
+        valid = False
+    else:
+        valid = await verify_password(password, row["password_hash"] if row else auth.DUMMY_HASH)
     if row is None or not valid:
         login_limiter.fail(key)
+        if ip:
+            login_ip_limiter.fail(ip)
         raise ApiError(401, "login_failed")
     login_limiter.reset(key)
     if auth.needs_rehash(row["password_hash"]):
@@ -312,12 +405,16 @@ async def login(request: web.Request) -> web.Response:
 async def register(request: web.Request) -> web.Response:
     if not config.ALLOW_REGISTRATION:
         raise ApiError(403, "registration_disabled")
+    key = public_ip(request) or "all"  # without known addresses the limit is for everyone together
+    if register_limiter.blocked(key):
+        raise ApiError(429, "too_many_attempts")
     data = await read_json(request)
     username = check_username(text(data, "username"))
     password = check_new_password(data.get("password"))
     db = request.app[DB]
     if db.one("SELECT 1 FROM users WHERE username = ?", username):
         raise ApiError(409, "username_taken")
+    register_limiter.fail(key)
     cursor = db.run(
         "INSERT INTO users (username, password_hash, is_admin, created_at) VALUES (?, ?, 0, ?)",
         username, await hash_password(password), int(time.time()),
@@ -373,9 +470,14 @@ async def change_password(request: web.Request) -> web.Response:
     current = data.get("current") if isinstance(data.get("current"), str) else ""
     new = check_new_password(data.get("new"))
     db = request.app[DB]
+    key = str(user["id"])
+    if password_limiter.blocked(key):
+        raise ApiError(429, "too_many_attempts")
     row = db.one("SELECT password_hash FROM users WHERE id = ?", user["id"])
-    if not await verify_password(current, row["password_hash"]):
+    if len(current) > MAX_PASSWORD_LEN or not await verify_password(current, row["password_hash"]):
+        password_limiter.fail(key)
         raise ApiError(400, "wrong_current_password")
+    password_limiter.reset(key)
     db.run("UPDATE users SET password_hash = ? WHERE id = ?", await hash_password(new), user["id"])
     token = request.cookies.get(COOKIE, "")
     db.run("DELETE FROM sessions WHERE user_id = ? AND token_hash != ?", user["id"], auth.token_hash(token))
@@ -434,7 +536,11 @@ async def shared_users(request: web.Request) -> web.Response:
 
 async def share(request: web.Request) -> web.Response:
     """An owner (or admin) adds another account to the inverter, e.g. family members."""
-    inv = inverter_for(request, require_user(request))
+    user = require_user(request)
+    inv = inverter_for(request, user)
+    if share_limiter.blocked(str(user["id"])):  # also slows down guessing user names
+        raise ApiError(429, "too_many_requests")
+    share_limiter.fail(str(user["id"]))
     username = text(await read_json(request), "username")
     db = request.app[DB]
     target = db.one("SELECT id FROM users WHERE username = ?", username)
@@ -452,28 +558,55 @@ async def live(request: web.Request) -> web.Response:
     return web.json_response(request.app[HUB].snapshot(inv))
 
 
+MAX_STREAMS_PER_USER = 8
+_streams: dict[int, int] = {}  # open live streams per user
+
+
+def still_allowed(request: web.Request, user_id: int) -> bool:
+    """For long-lived responses: the session is still valid and still sees the inverter."""
+    try:
+        user = require_user(request)
+        inverter_for(request, user)
+    except ApiError:
+        return False
+    return user["id"] == user_id
+
+
 async def stream(request: web.Request) -> web.StreamResponse:
-    inv = inverter_for(request, require_user(request))
+    user = require_user(request)
+    inv = inverter_for(request, user)
     hub = request.app[HUB]
-    response = web.StreamResponse(
-        headers={
-            "Content-Type": "text/event-stream",
-            "Cache-Control": "no-cache, no-transform",
-            "X-Accel-Buffering": "no",
-        }
-    )
+    if _streams.get(user["id"], 0) >= MAX_STREAMS_PER_USER:
+        raise ApiError(429, "too_many_requests")
+    _streams[user["id"]] = _streams.get(user["id"], 0) + 1
+    try:
+        return await _stream(request, user["id"], inv, hub)
+    finally:
+        _streams[user["id"]] -= 1
+        if not _streams[user["id"]]:
+            del _streams[user["id"]]
+
+
+async def _stream(request: web.Request, user_id: int, inv: Inverter, hub: Hub) -> web.StreamResponse:
+    response = web.StreamResponse(headers={"Content-Type": "text/event-stream", "X-Accel-Buffering": "no"})
+    secure_headers(response.headers, "no-store, no-transform")
     await response.prepare(request)
     queue = inv.subscribe()
+    next_check = time.monotonic() + KEEPALIVE_S
     try:
-        snapshot = hub.snapshot(inv)
+        await response.write(f"data: {json.dumps(hub.snapshot(inv))}\n\n".encode())
         while True:
-            await response.write(f"data: {json.dumps(snapshot)}\n\n".encode())
-            while True:
-                try:
-                    snapshot = await asyncio.wait_for(queue.get(), KEEPALIVE_S)
+            try:
+                snapshot = await asyncio.wait_for(queue.get(), KEEPALIVE_S)
+                message = f"data: {json.dumps(snapshot)}\n\n".encode()
+            except asyncio.TimeoutError:
+                message = b": ping\n\n"
+            if time.monotonic() >= next_check:
+                # ends the stream after logout, a password change or when the inverter was taken away
+                if not still_allowed(request, user_id):
                     break
-                except asyncio.TimeoutError:
-                    await response.write(b": ping\n\n")
+                next_check = time.monotonic() + KEEPALIVE_S
+            await response.write(message)
     except (ConnectionResetError, ConnectionError):
         pass
     finally:
@@ -489,7 +622,7 @@ async def details(request: web.Request) -> web.Response:
 def day_data(db: Database, sn: str, requested: str) -> dict:
     """5-minute means of one day (?date=YYYY-MM-DD, default today)."""
     try:
-        day = date.fromisoformat(requested)
+        day = date.fromisoformat(requested) if DATE_RE.match(requested) else datetime.now(config.TZ).date()
     except ValueError:
         day = datetime.now(config.TZ).date()
     start, end = day_bounds(day)
@@ -593,10 +726,9 @@ async def export_data(request: web.Request) -> web.StreamResponse:
                 "Content-Type": req.content_type(),
                 "Content-Disposition": f'attachment; filename="{req.filename()}"',
                 "Content-Length": str(size),
-                "Cache-Control": "no-store",
-                "X-Content-Type-Options": "nosniff",
             }
         )
+        secure_headers(response.headers, "no-store")
         await response.prepare(request)
         while chunk := out.read(256 * 1024):
             await response.write(chunk)
@@ -768,6 +900,10 @@ async def economics_report(request: web.Request) -> web.Response:
     period = request.query.get("period", "")
     if not PERIOD_RE.match(period):
         period = datetime.now(config.TZ).strftime("%Y-%m")
+    key = str(require_user(request)["id"])
+    if report_limiter.blocked(key):
+        raise ApiError(429, "too_many_requests")
+    report_limiter.fail(key)
     async with _report_slots:
         data = await asyncio.get_running_loop().run_in_executor(None, economics.report, request.app[DB].path, inv.sn, period)
     return web.json_response(data)
@@ -784,11 +920,15 @@ async def list_tariffs(request: web.Request) -> web.Response:
 
 async def add_tariff(request: web.Request) -> web.Response:
     inv = economics_inverter(request)
+    count_edit(require_user(request))
     try:
         tariff = economics.check_tariff(await read_json(request))
     except economics.Invalid as exc:
         raise ApiError(400, str(exc)) from None
-    economics.save_tariff(request.app[DB], inv.sn, tariff)
+    db = request.app[DB]
+    if db.one("SELECT COUNT(*) AS n FROM tariffs WHERE sn = ?", inv.sn)["n"] >= MAX_TARIFFS:
+        raise ApiError(400, "too_many_tariffs")
+    economics.save_tariff(db, inv.sn, tariff)
     if tariff["source"].startswith("awattar-"):
         request.app[MARKET].wakeup.set()  # fetch the market prices now
     return web.json_response({"ok": True})
@@ -805,15 +945,19 @@ async def delete_tariff(request: web.Request) -> web.Response:
 async def upload_prices(request: web.Request) -> web.Response:
     """Prices of a dynamic tariff as CSV (time;price in ct/kWh), e.g. from the supplier's bill."""
     inv = economics_inverter(request)
-    csv_text = (await read_json(request)).get("csv")
+    count_edit(require_user(request))
+    csv_text = (await read_json(request, UPLOAD_JSON)).get("csv")
     if not isinstance(csv_text, str):
         raise ApiError(400, "invalid_request")
     try:
-        rows = economics.parse_csv(csv_text)
+        rows = await asyncio.get_running_loop().run_in_executor(None, economics.parse_csv, csv_text)
     except economics.Invalid as exc:
         raise ApiError(400, str(exc)) from None
     db = request.app[DB]
-    economics.store_prices(db, f"csv:{inv.sn}", rows)
+    try:
+        economics.store_prices(db, f"csv:{inv.sn}", rows)
+    except economics.Invalid as exc:
+        raise ApiError(400, str(exc)) from None
     return web.json_response({"ok": True, "rows": len(rows), "csv": economics.price_range(db, f"csv:{inv.sn}")})
 
 
@@ -949,6 +1093,8 @@ async def admin_reset_password(request: web.Request) -> web.Response:
         raise ApiError(404, "user_not_found")
     db.run("UPDATE users SET password_hash = ? WHERE id = ?", await hash_password(password), user_id)
     db.run("DELETE FROM sessions WHERE user_id = ?", user_id)
+    # A reset usually means the account was lost or taken over: its API keys are locked too.
+    db.run("UPDATE api_keys SET disabled = 1 WHERE user_id = ?", user_id)
     return web.json_response({"ok": True})
 
 
@@ -1028,7 +1174,7 @@ async def admin_slave_history(request: web.Request) -> web.Response:
     if inv is None:
         raise ApiError(404, "inverter_not_found")
     try:
-        slave, minutes, days = slave_history.parse(await read_json(request))
+        slave, minutes, days = slave_history.parse(await read_json(request, UPLOAD_JSON))
     except slave_history.InvalidFile:
         raise ApiError(400, "invalid_file") from None
     if not inv.has_slaves:
@@ -1072,7 +1218,7 @@ async def admin_set_legal(request: web.Request) -> web.Response:
         if len(html) > MAX_LEGAL_HTML:
             raise ApiError(400, "legal_too_long")
         values[f"legal.{kind}.url"] = url
-        values[f"legal.{kind}.html"] = html
+        values[f"legal.{kind}.html"] = htmlclean.clean(html)
     for key, value in values.items():
         db.set_setting(key, value)
     return web.json_response({"ok": True, "legal": legal_links(db)})
@@ -1152,7 +1298,7 @@ async def admin_set_brand(request: web.Request) -> web.Response:
 
 async def admin_brand_logo(request: web.Request) -> web.Response:
     require_admin(request)
-    data = await read_json(request)
+    data = await read_json(request, UPLOAD_JSON)
     db = request.app[DB]
     try:
         raw = brand.decode_image(data.get("image"))
@@ -1216,6 +1362,7 @@ async def get_plant(request: web.Request) -> web.Response:
 async def set_plant(request: web.Request) -> web.Response:
     """Everyone who sees a system may edit its location and arrays, like its prices."""
     inv = feature_inverter(request, "forecast")
+    count_edit(require_user(request))
     try:
         setup = plant.check_setup(await read_json(request))
     except plant.InvalidSetup as exc:
@@ -1239,7 +1386,7 @@ async def forecast_view(request: web.Request) -> web.Response:
 async def target_view(request: web.Request) -> web.Response:
     inv = feature_inverter(request, "forecast")
     year = request.query.get("year", "")
-    year = int(year) if re.fullmatch(r"\d{4}", year) else datetime.now(config.TZ).year
+    year = int(year) if re.fullmatch(r"20\d\d", year) else datetime.now(config.TZ).year
     return web.json_response(insights.target_view(request.app[DB], inv.sn, year))
 
 
@@ -1250,7 +1397,7 @@ async def battery_view(request: web.Request) -> web.Response:
 
 async def monitoring_view(request: web.Request) -> web.Response:
     inv = feature_inverter(request, "monitoring")
-    return web.json_response(insights.monitoring_view(request.app[DB], inv.sn))
+    return web.json_response(await in_worker(request, require_user(request), insights.monitoring_view, inv.sn))
 
 
 async def report_view(request: web.Request) -> web.Response:
@@ -1258,7 +1405,7 @@ async def report_view(request: web.Request) -> web.Response:
     period = request.query.get("period", "")
     if not PERIOD_RE.match(period):
         period = datetime.now(config.TZ).strftime("%Y-%m")
-    data = insights.report(request.app[DB], inv.sn, period)
+    data = await in_worker(request, require_user(request), insights.report, inv.sn, period)
     data["name"] = inv.name or inv.sn
     return web.json_response(data)
 
@@ -1309,7 +1456,7 @@ def make_app(
     r.add_get("/api/inverters/{sn}/economics", economics_report)
     r.add_get("/api/inverters/{sn}/tariffs", list_tariffs)
     r.add_post("/api/inverters/{sn}/tariffs", add_tariff)
-    r.add_delete(r"/api/inverters/{sn}/tariffs/{tariff_id:\d+}", delete_tariff)
+    r.add_delete(r"/api/inverters/{sn}/tariffs/{tariff_id:\d{1,12}}", delete_tariff)
     r.add_post("/api/inverters/{sn}/prices", upload_prices)
     r.add_get("/api/inverters/{sn}/plant", get_plant)
     r.add_post("/api/inverters/{sn}/plant", set_plant)
@@ -1323,8 +1470,8 @@ def make_app(
 
     r.add_get("/api/keys", list_keys)
     r.add_post("/api/keys", create_key)
-    r.add_post(r"/api/keys/{key_id:\d+}", lock_key)
-    r.add_delete(r"/api/keys/{key_id:\d+}", delete_key)
+    r.add_post(r"/api/keys/{key_id:\d{1,12}}", lock_key)
+    r.add_delete(r"/api/keys/{key_id:\d{1,12}}", delete_key)
 
     r.add_get("/api/notify", get_notify)
     r.add_post("/api/notify", set_notify)
@@ -1340,13 +1487,13 @@ def make_app(
 
     r.add_get("/api/admin/users", admin_users)
     r.add_post("/api/admin/users", admin_create_user)
-    r.add_delete(r"/api/admin/users/{user_id:\d+}", admin_delete_user)
-    r.add_post(r"/api/admin/users/{user_id:\d+}/password", admin_reset_password)
+    r.add_delete(r"/api/admin/users/{user_id:\d{1,12}}", admin_delete_user)
+    r.add_post(r"/api/admin/users/{user_id:\d{1,12}}/password", admin_reset_password)
     r.add_get("/api/admin/inverters", admin_inverters)
     r.add_post("/api/admin/inverters/{sn}/history", admin_history_import)
     r.add_post("/api/admin/inverters/{sn}/slave-history", admin_slave_history)
     r.add_post("/api/admin/links", admin_link)
-    r.add_delete(r"/api/admin/links/{user_id:\d+}/{sn}", admin_unlink)
+    r.add_delete(r"/api/admin/links/{user_id:\d{1,12}}/{sn}", admin_unlink)
     r.add_get("/api/admin/legal", admin_get_legal)
     r.add_post("/api/admin/legal", admin_set_legal)
     r.add_get("/api/admin/brand", admin_get_brand)
@@ -1358,7 +1505,7 @@ def make_app(
     for feature in access.FEATURES:
         r.add_get(f"/api/admin/{feature}", admin_get_mode(feature))
         r.add_post(f"/api/admin/{feature}", admin_set_mode(feature))
-        r.add_post(rf"/api/admin/users/{{user_id:\d+}}/{feature}", admin_user_access(feature))
-    r.add_post(r"/api/admin/keys/{key_id:\d+}", admin_lock_key)
-    r.add_delete(r"/api/admin/keys/{key_id:\d+}", admin_delete_key)
+        r.add_post(rf"/api/admin/users/{{user_id:\d{{1,12}}}}/{feature}", admin_user_access(feature))
+    r.add_post(r"/api/admin/keys/{key_id:\d{1,12}}", admin_lock_key)
+    r.add_delete(r"/api/admin/keys/{key_id:\d{1,12}}", admin_delete_key)
     return app
