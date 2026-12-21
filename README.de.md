@@ -170,10 +170,17 @@ oder nur freigeschaltete Nutzer. Details: [Benutzerhandbuch](docs/de/benutzerhan
   Schwelle fällt. Keine E-Mails.
 - **Wirtschaftlichkeit:** Ersparnis, Einspeisevergütung, Autarkie und Eigenverbrauch pro Monat
   und Jahr, mit Festpreis, Zeittarif, hochgeladenen CSV-Preisen oder Börsenpreisen von aWATTar.
+- **Prognose & Soll-Ertrag:** PV-Prognose für heute und morgen (Open-Meteo) mit guten Zeiten für
+  große Verbraucher, dazu der erwartete Ertrag pro Monat (PVGIS) neben dem echten.
+- **Batterie-Gesundheit:** Gesundheitszustand, Zyklen, Temperaturen und nächste Kalibrierung im
+  Verlauf.
+- **Überwachung:** Isolationswiderstand, PV-Strings, Netzspannung und Einspeisegrenze, mit der
+  durch Begrenzung verlorenen Energie und Warnungen, wenn Isolation oder ein String abfallen.
+- **Berichte:** Monats- und Jahresbericht, druckbar und als Benachrichtigung.
 - **Branding:** Name, Farben, Logo und Fußzeile einer Instanz; Quellcode-Link und Hinweis zu RCT
   bleiben immer.
 
-Benachrichtigungen und Wirtschaftlichkeit haben dieselben drei Modi wie die API (Standard: aus).
+Alle diese Funktionen haben dieselben drei Modi wie die API (Standard: aus).
 Details: [Benutzerhandbuch](docs/de/benutzerhandbuch.md#benachrichtigungen),
 [Betriebshandbuch](docs/de/betriebshandbuch.md#verwaltung).
 

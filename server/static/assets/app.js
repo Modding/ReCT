@@ -6,7 +6,7 @@ const SOURCE_URL = "https://github.com/Modding/ReCT";
 const OFFLINE_S = 600;
 const LIVE_VIEWS = ["live", "history", "details"];
 // Features the admin switches per instance or per user (see rect/access.py).
-const FEATURES = ["api", "export", "notify", "economics"];
+const FEATURES = ["api", "export", "notify", "economics", "forecast", "battery", "monitoring", "reports"];
 
 const app = document.getElementById("app");
 const state = {
@@ -22,6 +22,8 @@ const state = {
   month: localDate(new Date()).slice(0, 7),
   detailsFilter: "",
   eco: { mode: "month", period: localDate(new Date()).slice(0, 7) },
+  fc: { day: 0, year: new Date().getFullYear() },
+  rep: { mode: "month", period: localDate(new Date(new Date().getFullYear(), new Date().getMonth() - 1, 1)).slice(0, 7) },
   lang: "en",
   loginMode: "login",
 };
@@ -366,6 +368,10 @@ function render() {
           ${state.me.export ? item("export", t("menu.export")) : ""}
           ${state.me.notify ? item("notify", t("menu.notify")) : ""}
           ${state.me.economics && state.sn ? item("economics", t("menu.economics")) : ""}
+          ${state.me.forecast && state.sn ? item("forecast", t("menu.forecast")) : ""}
+          ${state.me.battery && state.sn ? item("battery", t("menu.battery")) : ""}
+          ${state.me.monitoring && state.sn ? item("monitoring", t("menu.monitoring")) : ""}
+          ${state.me.reports && state.sn ? item("report", t("menu.reports")) : ""}
           ${state.me.is_admin ? item("admin", t("menu.admin")) : ""}
           <button class="menu-item" data-action="logout">${t("menu.logout", { name: esc(state.me.username) })}</button>
         </nav>`
@@ -390,6 +396,10 @@ function renderView() {
     export: renderExport,
     notify: renderNotify,
     economics: renderEconomics,
+    forecast: renderForecast,
+    battery: renderBattery,
+    monitoring: renderMonitoring,
+    report: renderReport,
     admin: renderAdmin,
   };
   if (!state.sn && LIVE_VIEWS.includes(state.view)) return renderEmpty();
@@ -1067,6 +1077,8 @@ async function renderNotify() {
         <label>${t("notify.offline")}<select name="offline_min">${options(res.offline_choices, p.offline_min, (n) => t("notify.minutes", { n }))}</select></label>
         <label class="check"><input name="faults" type="checkbox"${p.faults ? " checked" : ""}> ${t("notify.faults")}</label>
         <label>${t("notify.soc")}<select name="soc_below">${options(res.soc_choices, p.soc_below, (n) => t("notify.percent", { n }))}</select></label>
+        ${state.me.monitoring ? `<label class="check"><input name="warnings" type="checkbox"${p.warnings ? " checked" : ""}> ${t("notify.warnings")}</label>` : ""}
+        ${state.me.reports ? `<label class="check"><input name="reports" type="checkbox"${p.reports ? " checked" : ""}> ${t("notify.reports")}</label>` : ""}
         ${res.ntfy_server
           ? `<label>${t("notify.ntfy_topic")}<input name="ntfy_topic" value="${esc(p.ntfy_topic)}" maxlength="64" pattern="[A-Za-z0-9_\-]{1,64}" autocomplete="off" placeholder="${esc(t("notify.ntfy_placeholder"))}"></label>
              <p class="muted hint">${t("notify.ntfy_hint", { server: esc(res.ntfy_server) })}</p>`
@@ -1081,6 +1093,356 @@ async function renderNotify() {
     </section>`;
 }
 
+// ---------------------------------------------------------------- insights
+
+// A small chart over evenly spaced points: lines, grouped columns and dashed reference lines.
+function seriesChart({ labels, lines = [], bars = [], refs = [], unit = "", zero = true, fmt = F1 }) {
+  const n = labels.length;
+  if (!n) return "";
+  const values = [...lines, ...bars].flatMap((s) => s.v).concat(refs.map((r) => r.v)).filter((v) => v != null);
+  if (!values.length) return "";
+  const ticks = niceTicks(zero || bars.length ? Math.min(0, ...values) : Math.min(...values), Math.max(...values, zero ? 0.1 : -Infinity));
+  const yMin = ticks[0];
+  const yMax = ticks[ticks.length - 1];
+  const slot = (CW - PAD.l - 6) / n;
+  const x = (i) => PAD.l + slot * (i + 0.5);
+  const y = (v) => CH - PAD.b - ((v - yMin) / (yMax - yMin || 1)) * (CH - PAD.t - PAD.b);
+  let svg = `<svg viewBox="0 0 ${CW} ${CH}" class="chart">`;
+  for (const tk of ticks) {
+    svg += `<line x1="${PAD.l}" x2="${CW - 6}" y1="${y(tk)}" y2="${y(tk)}" class="${tk === 0 ? "axis-zero" : "grid-line"}"/>`;
+    svg += `<text x="${PAD.l - 4}" y="${y(tk) + 3}" class="tick" text-anchor="end">${fmt.format(tk)}</text>`;
+  }
+  if (unit) svg += `<text x="4" y="10" class="tick">${esc(unit)}</text>`;
+  const every = Math.max(1, Math.ceil(n / 8));
+  labels.forEach((label, i) => {
+    if (i % every === 0) svg += `<text x="${x(i)}" y="${CH - 6}" class="tick" text-anchor="middle">${esc(label)}</text>`;
+  });
+  const w = Math.max(1, (slot - 2) / Math.max(1, bars.length));
+  bars.forEach((s, k) => {
+    s.v.forEach((v, i) => {
+      if (v == null) return;
+      const x0 = PAD.l + slot * i + 1 + k * w;
+      const top = y(Math.max(v, 0));
+      svg += `<rect x="${x0}" y="${top}" width="${w}" height="${Math.abs(y(v) - y(0))}" class="col ${s.cls}"/>`;
+    });
+  });
+  for (const r of refs) svg += `<line x1="${PAD.l}" x2="${CW - 6}" y1="${y(r.v)}" y2="${y(r.v)}" class="ref-line"/>`;
+  for (const s of lines) {
+    let d = "";
+    let gap = true;
+    s.v.forEach((v, i) => {
+      if (v == null) {
+        gap = true;
+        return;
+      }
+      d += `${gap ? "M" : "L"}${x(i).toFixed(1)} ${y(v).toFixed(1)} `;
+      gap = false;
+    });
+    svg += `<path d="${d}" class="series ${s.cls}"/>`;
+  }
+  svg += `</svg>`;
+  const legend = [...bars, ...lines, ...refs.filter((r) => r.name)]
+    .filter((s) => s.name)
+    .map((s) => `<span class="legend-item"><i class="swatch ${s.cls || "s-ref"}"></i>${esc(s.name)}</span>`)
+    .join("");
+  return `${svg}<div class="legend">${legend}</div>`;
+}
+
+const tileHtml = (label, value, unit = "") =>
+  `<div class="tile"><span class="tile-label">${label}</span><span class="tile-value">${value}${unit ? ` <small>${unit}</small>` : ""}</span></div>`;
+const hourLabel = (ts) => new Date(ts * 1000).toLocaleTimeString(t("locale"), { hour: "2-digit", minute: "2-digit" });
+const dayLabel = (iso) => new Date(`${iso}T00:00`).toLocaleDateString(t("locale"), { day: "2-digit", month: "2-digit" });
+const percent = (ratio) => (ratio == null ? "–" : F0.format(ratio * 100));
+
+async function renderForecast() {
+  if (!state.me.forecast || !state.sn) return setView("live");
+  content().innerHTML = `<section class="card muted center">${t("common.loading")}</section>`;
+  const sn = encodeURIComponent(state.sn);
+  const [fc, target, setupRes] = await Promise.all([
+    api(`/api/inverters/${sn}/forecast`),
+    api(`/api/inverters/${sn}/target?year=${state.fc.year}`),
+    api(`/api/inverters/${sn}/plant`),
+  ]);
+  if (state.view !== "forecast") return;
+  const setup = setupRes.setup;
+  const day = fc.days[state.fc.day];
+  const hasForecast = fc.days.some((d) => d.expected_wh != null);
+  const windows = day.windows.length
+    ? `<ul class="plain">${day.windows
+        .map((w) => `<li>${t("forecast.window", { from: hourLabel(w.start), to: hourLabel(w.end), kw: F1.format(w.mean_w / 1000) })}</li>`)
+        .join("")}</ul>`
+    : `<p class="muted">${t("forecast.no_window")}</p>`;
+  const forecastCard = !setup
+    ? `<section class="card"><h2>${t("forecast.title")}</h2><p class="muted">${t("forecast.no_setup")}</p></section>`
+    : !hasForecast
+      ? `<section class="card"><h2>${t("forecast.title")}</h2><p class="muted">${t("forecast.pending")}</p></section>`
+      : `<section class="card">
+          <h2>${t("forecast.title")}</h2>
+          <div class="chips">${fc.days
+            .map((d, i) => `<button class="chip${state.fc.day === i ? " active" : ""}" data-action="fc-day" data-day="${i}">${t(i ? "forecast.tomorrow" : "forecast.today")}</button>`)
+            .join("")}</div>
+          <div class="tiles">
+            ${tileHtml(t("forecast.expected"), kwh(day.expected_wh), t("common.kwh"))}
+            ${state.fc.day === 0 ? tileHtml(t("forecast.actual"), kwh(day.actual_wh), t("common.kwh")) : ""}
+          </div>
+          ${seriesChart({
+            labels: day.hours.map((h) => hourLabel(h.ts).slice(0, 2)),
+            bars: [{ name: t("forecast.expected"), cls: "s-expected", v: day.hours.map((h) => (h.expected_w == null ? null : h.expected_w / 1000)) }],
+            lines: [
+              { name: t("forecast.actual"), cls: "s-pv", v: day.hours.map((h) => (h.actual_w == null ? null : h.actual_w / 1000)) },
+              { name: t("forecast.usual_load"), cls: "s-house", v: day.hours.map((h) => (h.load_w == null ? null : h.load_w / 1000)) },
+            ],
+            unit: t("common.kw"),
+          })}
+          <h3>${t("forecast.windows_title")}</h3>
+          ${windows}
+          <p class="muted hint">${fc.accuracy ? t("forecast.accuracy", { pct: percent(fc.accuracy.ratio), days: fc.accuracy.days }) : ""} ${t("forecast.source")}</p>
+        </section>`;
+  const months = target.months;
+  const targetCard = setup
+    ? `<section class="card">
+        <div class="card-head">
+          <button class="icon-btn" data-action="fc-year" data-step="-1" aria-label="${esc(t("economics.prev"))}">‹</button>
+          <strong>${t("forecast.target_title", { year: target.year })}</strong>
+          <button class="icon-btn" data-action="fc-year" data-step="1" aria-label="${esc(t("economics.next"))}">›</button>
+        </div>
+        ${months.length && target.expected_year_kwh != null
+          ? `${seriesChart({
+              labels: months.map((m) => new Date(target.year, m.month - 1, 1).toLocaleDateString(t("locale"), { month: "short" })),
+              bars: [
+                { name: t("forecast.target"), cls: "s-expected", v: months.map((m) => m.expected_kwh) },
+                { name: t("forecast.actual"), cls: "s-pv", v: months.map((m) => m.actual_kwh) },
+              ],
+              unit: t("common.kwh"),
+              fmt: F0,
+            })}
+            <div class="tiles">
+              ${tileHtml(t("forecast.target_year"), F0.format(target.expected_year_kwh), t("common.kwh"))}
+              ${tileHtml(t("forecast.target_ratio"), percent(target.ratio), "%")}
+            </div>
+            <p class="muted hint">${t("forecast.target_hint")}</p>`
+          : `<p class="muted">${t("forecast.target_pending")}</p>`}
+      </section>`
+    : "";
+  const arrays = setup ? setup.arrays : [{ kwp: "", tilt: 30, azimuth: 180 }];
+  const arrayRow = (a, i) => `
+    <div class="array-row" data-array="${i}">
+      <label>${t("forecast.kwp")}<input name="kwp" type="number" step="0.01" min="0.1" max="1000" value="${esc(a.kwp)}" required></label>
+      <label>${t("forecast.tilt")}<input name="tilt" type="number" step="1" min="0" max="90" value="${esc(a.tilt)}" required></label>
+      <label>${t("forecast.azimuth")}<input name="azimuth" type="number" step="1" min="0" max="360" value="${esc(a.azimuth)}" required></label>
+    </div>`;
+  content().innerHTML = `
+    ${forecastCard}
+    ${targetCard}
+    <section class="card">
+      <h2>${t("forecast.setup_title")}</h2>
+      <p class="muted hint">${t("forecast.setup_intro")}</p>
+      <form data-form="plant">
+        <div class="array-row">
+          <label>${t("forecast.lat")}<input name="lat" type="number" step="0.01" min="-90" max="90" value="${setup ? setup.lat : ""}" required></label>
+          <label>${t("forecast.lon")}<input name="lon" type="number" step="0.01" min="-180" max="180" value="${setup ? setup.lon : ""}" required></label>
+        </div>
+        <button class="btn small" type="button" data-action="plant-locate">${t("forecast.locate")}</button>
+        <h3>${t("forecast.arrays")}</h3>
+        <div id="arrays">${arrays.map(arrayRow).join("")}</div>
+        <div class="row">
+          <button class="btn small" type="button" data-action="plant-add-array"${arrays.length >= setupRes.max_arrays ? " disabled" : ""}>${t("forecast.add_array")}</button>
+          <button class="btn small" type="button" data-action="plant-remove-array"${arrays.length <= 1 ? " disabled" : ""}>${t("forecast.remove_array")}</button>
+        </div>
+        <p class="muted hint">${t("forecast.azimuth_hint")}</p>
+        <label>${t("forecast.loss")}<input name="loss" type="number" step="1" min="0" max="50" value="${setup ? setup.loss : setupRes.default_loss}" required></label>
+        <p class="muted hint">${t("forecast.privacy")}</p>
+        <div class="row">
+          <button class="btn primary" type="submit">${t("forecast.save")}</button>
+          ${setup ? `<button class="btn danger" type="button" data-action="plant-delete">${t("forecast.delete")}</button>` : ""}
+        </div>
+      </form>
+    </section>`;
+}
+
+async function renderBattery() {
+  if (!state.me.battery || !state.sn) return setView("live");
+  content().innerHTML = `<section class="card muted center">${t("common.loading")}</section>`;
+  const res = await api(`/api/inverters/${encodeURIComponent(state.sn)}/battery`);
+  if (state.view !== "battery") return;
+  const c = res.current;
+  if (!Object.keys(c).length && !res.days.length) {
+    content().innerHTML = `<section class="card"><h2>${t("battery.title")}</h2><p class="muted">${t("battery.none")}</p></section>`;
+    return;
+  }
+  const days = res.days;
+  const monthKeys = Object.keys(res.cycles_per_month).sort().slice(-12);
+  const calib = c.calib_ts ? new Date(c.calib_ts * 1000).toLocaleDateString(t("locale")) : "–";
+  content().innerHTML = `
+    <section class="card">
+      <h2>${t("battery.title")}</h2>
+      <div class="tiles">
+        ${tileHtml(t("battery.soh"), percent(c.soh), "%")}
+        ${tileHtml(t("battery.cycles"), c.cycles == null ? "–" : F0.format(c.cycles))}
+        ${tileHtml(t("battery.capacity"), c.capacity_ah == null ? "–" : F1.format(c.capacity_ah), "Ah")}
+        ${tileHtml(t("battery.temperature"), c.temperature == null ? "–" : F1.format(c.temperature), "°C")}
+        ${tileHtml(t("battery.calibration"), calib)}
+        ${tileHtml(t("battery.throughput"), c.used_wh == null ? "–" : F0.format(c.used_wh / 1000), t("common.kwh"))}
+      </div>
+      ${res.soh_per_year != null ? `<p class="hint">${t("battery.soh_trend", { pct: F1.format(res.soh_per_year * 100) })}</p>` : ""}
+      <p class="muted hint">${t("battery.hint")}</p>
+    </section>
+    ${days.length > 1
+      ? `<section class="card">
+          <h2>${t("battery.soh_title")}</h2>
+          ${seriesChart({ labels: days.map((d) => dayLabel(d.day)), lines: [{ name: t("battery.soh"), cls: "s-bat", v: days.map((d) => (d.soh == null ? null : d.soh * 100)) }], unit: "%", zero: false })}
+        </section>
+        <section class="card">
+          <h2>${t("battery.temp_title")}</h2>
+          ${seriesChart({
+            labels: days.map((d) => dayLabel(d.day)),
+            lines: [
+              { name: t("battery.temp_max"), cls: "s-grid", v: days.map((d) => d.bat_temp_max) },
+              { name: t("battery.temp_min"), cls: "s-bat", v: days.map((d) => d.bat_temp_min) },
+            ],
+            unit: "°C",
+            zero: false,
+          })}
+        </section>`
+      : `<section class="card"><p class="muted">${t("battery.collecting")}</p></section>`}
+    ${monthKeys.length
+      ? `<section class="card">
+          <h2>${t("battery.cycles_title")}</h2>
+          ${seriesChart({ labels: monthKeys.map((m) => m.slice(5) + "/" + m.slice(2, 4)), bars: [{ name: t("battery.cycles"), cls: "s-bat", v: monthKeys.map((m) => res.cycles_per_month[m]) }] })}
+        </section>`
+      : ""}`;
+}
+
+async function renderMonitoring() {
+  if (!state.me.monitoring || !state.sn) return setView("live");
+  content().innerHTML = `<section class="card muted center">${t("common.loading")}</section>`;
+  const res = await api(`/api/inverters/${encodeURIComponent(state.sn)}/monitoring`);
+  if (state.view !== "monitoring") return;
+  const days = res.days;
+  if (!days.length) {
+    content().innerHTML = `<section class="card"><h2>${t("monitoring.title")}</h2><p class="muted">${t("monitoring.collecting")}</p></section>`;
+    return;
+  }
+  const labels = days.map((d) => dayLabel(d.day));
+  const rMin = days.map((d) => d.r_min).filter(Boolean).pop();
+  const sum = (key) => days.reduce((a, d) => a + (d[key] || 0), 0);
+  const lostDays = days.filter((d) => d.lost_wh != null);
+  const limit = days.map((d) => d.limit_w).filter(Boolean).pop();
+  const strings = res.strings;
+  content().innerHTML = `
+    <section class="card">
+      <h2>${t("monitoring.iso_title")}</h2>
+      ${seriesChart({
+        labels,
+        lines: [{ name: t("monitoring.iso_min"), cls: "s-pv", v: days.map((d) => (d.riso_min ? d.riso_min / 1e6 : null)) }],
+        refs: rMin ? [{ v: rMin / 1e6, name: t("monitoring.iso_limit") }] : [],
+        unit: "MΩ",
+        fmt: F1,
+      })}
+      <p class="muted hint">${t("monitoring.iso_hint")}</p>
+    </section>
+    ${strings.length
+      ? `<section class="card">
+          <h2>${t("monitoring.strings_title")}</h2>
+          ${seriesChart({
+            labels: strings.map((d) => dayLabel(d.day)),
+            lines: [
+              { name: t("monitoring.string", { n: 1 }), cls: "s-pv", v: strings.map((d) => d.pv1_wh / 1000) },
+              { name: t("monitoring.string", { n: 2 }), cls: "s-ext", v: strings.map((d) => d.pv2_wh / 1000) },
+            ],
+            unit: t("common.kwh"),
+          })}
+          <p class="muted hint">${t("monitoring.strings_hint")}</p>
+        </section>`
+      : ""}
+    <section class="card">
+      <h2>${t("monitoring.grid_title")}</h2>
+      ${seriesChart({
+        labels,
+        lines: [{ name: t("monitoring.u_max"), cls: "s-grid", v: days.map((d) => d.u_max) }],
+        refs: [{ v: res.u_high_v, name: t("monitoring.u_limit", { v: res.u_high_v }) }],
+        unit: "V",
+        zero: false,
+        fmt: F0,
+      })}
+      <div class="tiles">
+        ${tileHtml(t("monitoring.u_high_time"), F1.format(sum("u_high_s") / 3600), "h")}
+        ${tileHtml(t("monitoring.limit"), limit ? F1.format(limit / 1000) : "–", t("common.kw"))}
+        ${tileHtml(t("monitoring.limit_time"), F1.format(sum("limit_s") / 3600), "h")}
+        ${tileHtml(t("monitoring.lost"), lostDays.length ? F1.format(sum("lost_wh") / 1000) : "–", t("common.kwh"))}
+      </div>
+      <p class="muted hint">${t("monitoring.grid_hint")}${res.has_forecast ? "" : ` ${t("monitoring.lost_needs_forecast")}`}</p>
+    </section>`;
+}
+
+function periodStep(s, step) {
+  if (s.mode === "year") {
+    s.period = String(Number(s.period.slice(0, 4)) + step);
+  } else {
+    const [y, m] = s.period.split("-").map(Number);
+    s.period = localDate(new Date(y, m - 1 + step, 1)).slice(0, 7);
+  }
+}
+
+function periodLabel(s) {
+  if (s.mode === "year") return s.period;
+  const [y, m] = s.period.split("-").map(Number);
+  return new Intl.DateTimeFormat(t("locale"), { month: "long", year: "numeric" }).format(new Date(y, m - 1, 1));
+}
+
+async function renderReport() {
+  if (!state.me.reports || !state.sn) return setView("live");
+  content().innerHTML = `<section class="card muted center">${t("common.loading")}</section>`;
+  const r = await api(`/api/inverters/${encodeURIComponent(state.sn)}/report?period=${state.rep.period}`);
+  if (state.view !== "report") return;
+  const tot = r.totals;
+  const prev = r.previous;
+  const change = (a, b) => (a != null && b ? `${a >= b ? "+" : "−"}${F0.format(Math.abs((a / b - 1) * 100))} %` : "–");
+  const head = `
+    <div class="card-head no-print">
+      <button class="icon-btn" data-action="rep-step" data-step="-1" aria-label="${esc(t("economics.prev"))}">‹</button>
+      <strong>${esc(periodLabel(state.rep))}</strong>
+      <button class="icon-btn" data-action="rep-step" data-step="1" aria-label="${esc(t("economics.next"))}">›</button>
+    </div>
+    <div class="chips no-print">${["month", "year"]
+      .map((m) => `<button class="chip${state.rep.mode === m ? " active" : ""}" data-action="rep-mode" data-mode="${m}">${t(`economics.mode_${m}`)}</button>`)
+      .join("")}</div>`;
+  if (!tot) {
+    content().innerHTML = `<section class="card">${head}<p class="muted">${t("report.none")}</p></section>`;
+    return;
+  }
+  const row = (label, value) => `<tr><td>${label}</td><td class="num">${value}</td></tr>`;
+  content().innerHTML = `
+    <section class="card report">
+      ${head}
+      <h2>${t("report.title", { name: esc(r.name), period: esc(periodLabel(state.rep)) })}</h2>
+      <div class="tiles">
+        ${tileHtml(t("today.generation"), kwh(tot.pv_wh + tot.ext_wh), t("common.kwh"))}
+        ${tileHtml(t("today.consumption"), kwh(tot.house_wh), t("common.kwh"))}
+        ${tileHtml(t("today.import"), kwh(tot.import_wh), t("common.kwh"))}
+        ${tileHtml(t("today.export"), kwh(tot.export_wh), t("common.kwh"))}
+        ${tileHtml(t("economics.autarky"), percent(tot.autarky), "%")}
+        ${tileHtml(t("economics.self_consumption"), percent(tot.self_consumption), "%")}
+      </div>
+      <table class="list">
+        ${row(t("report.days"), tot.days)}
+        ${row(t("report.previous"), prev ? `${kwh(prev.pv_wh + prev.ext_wh)} ${t("common.kwh")} (${change(tot.pv_wh + tot.ext_wh, prev.pv_wh + prev.ext_wh)})` : "–")}
+        ${row(t("report.expected"), r.expected_kwh ? `${F0.format(r.expected_kwh)} ${t("common.kwh")} (${percent(tot.pv_wh / 1000 / r.expected_kwh)} %)` : "–")}
+        ${row(t("report.best_day"), r.best_day ? `${new Date(`${r.best_day.day}T00:00`).toLocaleDateString(t("locale"))}: ${kwh(r.best_day.pv_wh)} ${t("common.kwh")}` : "–")}
+        ${row(t("report.charge"), `${kwh(tot.charge_wh)} / ${kwh(tot.discharge_wh)} ${t("common.kwh")}`)}
+        ${row(t("report.cycles"), r.battery.cycles == null ? "–" : F1.format(r.battery.cycles))}
+        ${row(t("battery.soh"), r.battery.soh == null ? "–" : `${percent(r.battery.soh)} %`)}
+        ${row(t("monitoring.u_max"), r.grid.u_max == null ? "–" : `${F0.format(r.grid.u_max)} V`)}
+        ${row(t("monitoring.u_high_time"), `${F1.format(r.grid.u_high_s / 3600)} h`)}
+        ${row(t("monitoring.limit_time"), `${F1.format(r.grid.limit_s / 3600)} h`)}
+        ${row(t("monitoring.lost"), r.grid.lost_wh == null ? "–" : `${kwh(r.grid.lost_wh)} ${t("common.kwh")}`)}
+        ${row(t("monitoring.iso_min"), r.riso_min ? `${F1.format(r.riso_min / 1e6)} MΩ` : "–")}
+      </table>
+      <p class="muted hint">${t("report.generated", { date: new Date().toLocaleDateString(t("locale")) })}</p>
+      <button class="btn no-print" data-action="print">${t("report.print")}</button>
+    </section>`;
+}
+
 // ---------------------------------------------------------------- economics
 
 function euro(value) {
@@ -1092,20 +1454,11 @@ const share = (ratio) => (ratio == null ? "–" : `${F0.format(ratio * 100)} %`)
 
 // Moves the economics period one month or year back or forward.
 function ecoStep(step) {
-  const { mode, period } = state.eco;
-  if (mode === "year") {
-    state.eco.period = String(Number(period.slice(0, 4)) + step);
-  } else {
-    const [y, m] = period.split("-").map(Number);
-    state.eco.period = localDate(new Date(y, m - 1 + step, 1)).slice(0, 7);
-  }
+  periodStep(state.eco, step);
 }
 
 function ecoLabel() {
-  const { mode, period } = state.eco;
-  if (mode === "year") return period;
-  const [y, m] = period.split("-").map(Number);
-  return new Intl.DateTimeFormat(t("locale"), { month: "long", year: "numeric" }).format(new Date(y, m - 1, 1));
+  return periodLabel(state.eco);
 }
 
 function ecoRowLabel(key) {
@@ -1363,6 +1716,10 @@ async function renderAdmin() {
     ${accessCard("export")}
     ${accessCard("notify", ntfyForm)}
     ${accessCard("economics")}
+    ${accessCard("forecast")}
+    ${accessCard("battery")}
+    ${accessCard("monitoring")}
+    ${accessCard("reports")}
     ${brandCard(brandSettings)}
     <section class="card">
       <h2>${t("legal.title")}</h2>
@@ -1418,6 +1775,19 @@ function brandCard(s) {
 }
 
 const forms = {
+  async plant(data, form) {
+    const arrays = [...form.querySelectorAll("#arrays .array-row")].map((row) => ({
+      kwp: Number(row.querySelector("[name=kwp]").value),
+      tilt: Number(row.querySelector("[name=tilt]").value),
+      azimuth: Number(row.querySelector("[name=azimuth]").value),
+    }));
+    await api(`/api/inverters/${encodeURIComponent(state.sn)}/plant`, {
+      method: "POST",
+      body: { lat: Number(data.lat), lon: Number(data.lon), loss: Number(data.loss), arrays },
+    });
+    toast(t("forecast.saved"));
+    await renderForecast();
+  },
   async login(data) {
     await api("/api/login", { method: "POST", body: { username: data.username, password: data.password } });
     await loadMe();
@@ -1492,6 +1862,8 @@ const forms = {
         offline_min: Number(data.offline_min),
         faults: form.elements.faults.checked,
         soc_below: Number(data.soc_below),
+        warnings: form.elements.warnings ? form.elements.warnings.checked : false,
+        reports: form.elements.reports ? form.elements.reports.checked : false,
         ntfy_topic: data.ntfy_topic || "",
         lang: state.lang,
       },
@@ -1542,6 +1914,65 @@ const forms = {
 };
 
 const actions = {
+  "fc-day"(el) {
+    state.fc.day = Number(el.dataset.day);
+    renderForecast().catch((err) => toast(err.message));
+  },
+  "fc-year"(el) {
+    state.fc.year += Number(el.dataset.step);
+    renderForecast().catch((err) => toast(err.message));
+  },
+  "plant-locate"(el) {
+    if (!navigator.geolocation) return toast(t("forecast.locate_failed"));
+    el.disabled = true;
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const form = el.closest("form");
+        form.elements.lat.value = pos.coords.latitude.toFixed(2);
+        form.elements.lon.value = pos.coords.longitude.toFixed(2);
+        el.disabled = false;
+      },
+      () => {
+        toast(t("forecast.locate_failed"));
+        el.disabled = false;
+      },
+      { maximumAge: 600000, timeout: 15000 },
+    );
+  },
+  "plant-add-array"(el) {
+    const list = document.getElementById("arrays");
+    const row = list.lastElementChild.cloneNode(true);
+    row.querySelector("[name=kwp]").value = "";
+    list.append(row);
+    el.disabled = list.children.length >= 6;
+    el.nextElementSibling.disabled = false;
+  },
+  "plant-remove-array"(el) {
+    const list = document.getElementById("arrays");
+    if (list.children.length > 1) list.lastElementChild.remove();
+    el.disabled = list.children.length <= 1;
+    el.previousElementSibling.disabled = false;
+  },
+  async "plant-delete"() {
+    if (!confirm(t("forecast.delete_confirm"))) return;
+    await api(`/api/inverters/${encodeURIComponent(state.sn)}/plant`, { method: "DELETE" });
+    await renderForecast();
+  },
+  "rep-mode"(el) {
+    const s = state.rep;
+    const lastMonth = localDate(new Date(new Date().getFullYear(), new Date().getMonth() - 1, 1)).slice(0, 7);
+    s.mode = el.dataset.mode;
+    if (s.mode === "year") s.period = s.period.slice(0, 4);
+    else if (s.period.length === 4) s.period = s.period === lastMonth.slice(0, 4) ? lastMonth : `${s.period}-12`;
+    renderReport().catch((err) => toast(err.message));
+  },
+  "rep-step"(el) {
+    periodStep(state.rep, Number(el.dataset.step));
+    renderReport().catch((err) => toast(err.message));
+  },
+  print() {
+    window.print();
+  },
   menu() {
     state.menuOpen = !state.menuOpen;
     render();

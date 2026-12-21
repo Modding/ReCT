@@ -25,7 +25,11 @@ Alle Screenshots zeigen eine Demo-Anlage mit erfundenen Werten.
 10. [Datenexport](#datenexport)
 11. [Benachrichtigungen](#benachrichtigungen)
 12. [Wirtschaftlichkeit](#wirtschaftlichkeit)
-13. [Fragen und Probleme](#fragen-und-probleme)
+13. [Prognose und Soll-Ertrag](#prognose-und-soll-ertrag)
+14. [Batterie-Gesundheit](#batterie-gesundheit)
+15. [Überwachung](#überwachung)
+16. [Berichte](#berichte)
+17. [Fragen und Probleme](#fragen-und-probleme)
 
 ## Anmelden
 
@@ -298,7 +302,9 @@ an, auf Wunsch zusätzlich über [ntfy](https://ntfy.sh).
    - *der Wechselrichter einen neuen Fehler meldet*; eine weitere Nachricht, wenn alle Fehler
      behoben sind,
    - *die Batterie fällt unter* 5 bis 30 %; die nächste Nachricht erst, wenn sie zwischendurch
-     wieder 5 % darüber lag.
+     wieder 5 % darüber lag,
+   - *Warnungen der Überwachung* (Isolation, Strings) und *Monats- und Jahresbericht*, wenn der
+     Betreiber [Überwachung](#überwachung) und [Berichte](#berichte) für dich freigibt.
 3. **ntfy-Topic (optional):** Nachrichten gehen zusätzlich an dieses Topic auf dem ntfy-Server,
    den der Betreiber eingestellt hat. Installiere die ntfy-App und abonniere dasselbe Topic.
    Wer das Topic kennt, kann mitlesen. Wähle deshalb einen langen, zufälligen Namen.
@@ -353,6 +359,83 @@ zeit;preis
 Zeiten ohne Zeitzone gelten als Ortszeit. Jeder Preis gilt bis zur nächsten Zeile. Ein neuer
 Upload ersetzt die Preise in seinem Zeitraum. Fehlt für einen Moment ein Preis, zeigt ReCT
 keinen Betrag statt eines falschen.
+
+## Prognose und Soll-Ertrag
+
+<img src="../images/de/forecast.png" width="300" alt="Prognose und Soll-Ertrag">
+
+Unter „Prognose & Soll“ im Menü zeigt ReCT, was die Anlage heute und morgen erzeugen sollte und
+was sie in einem typischen Jahr pro Monat erzeugen sollte. Der Menüpunkt erscheint nur, wenn
+der Betreiber das für dein Konto erlaubt.
+
+**Standort und PV-Felder** trägst du einmal unten auf der Seite ein: Breiten- und Längengrad
+(„Meinen Standort verwenden“ übernimmt die Position des Geräts) und pro Dachseite ein Feld mit
+kWp, Neigung und Ausrichtung (180 = Süd, 90 = Ost, 270 = West). Systemverluste: 14 % passen für
+die meisten Anlagen. Alle, die die Anlage sehen, sehen und ändern dieselben Angaben.
+
+An [Open-Meteo](https://open-meteo.com) und [PVGIS](https://re.jrc.ec.europa.eu/pvg_tools/)
+gehen nur der auf etwa 1 km gerundete Standort und die Ausrichtung der Felder, keine Daten der
+Anlage.
+
+- **PV-Prognose:** erwartete Leistung pro Stunde für heute und morgen, dazu die tatsächliche
+  Erzeugung und dein üblicher Verbrauch der letzten zwei Wochen. ReCT holt die Prognose
+  stündlich.
+- **Gute Zeiten für große Verbraucher:** Stunden, in denen die Prognose mindestens 1 kW über
+  deinem üblichen Verbrauch liegt. Dann lohnen sich Waschmaschine, Spülmaschine oder das
+  Laden des Autos.
+- **Genauigkeit:** wie viel Prozent der Prognose die Anlage in den letzten Tagen tatsächlich
+  erzeugt hat. Liegt der Wert dauerhaft weit unter 100 %, stimmen die Angaben zu den Feldern
+  nicht oder es gibt Verschattung.
+- **Soll-Ertrag:** erwarteter Ertrag eines typischen Jahres pro Monat aus PVGIS
+  (Europäische Kommission), daneben der echte Ertrag. Einzelne Monate schwanken mit dem Wetter;
+  liegt die Anlage über viele Monate deutlich darunter, lohnt ein Blick auf Verschattung,
+  Schmutz oder Module.
+
+## Batterie-Gesundheit
+
+<img src="../images/de/battery.png" width="300" alt="Batterie-Gesundheit">
+
+Unter „Batterie-Gesundheit“ im Menü zeigt ReCT, wie es der Batterie am Master geht, so wie ihr
+Batteriemanagement es meldet: Gesundheitszustand (SOH), Zyklen, Kapazität, Temperatur, nächste
+Kalibrierung und die insgesamt entladene Energie. Darunter der Verlauf von Gesundheitszustand
+und Temperatur pro Tag und die Zyklen pro Monat. Der Verlauf beginnt mit dem Update auf diese
+Version und füllt sich von Tag zu Tag. Nach zwei Monaten schätzt ReCT, um wie viele
+Prozentpunkte der Gesundheitszustand pro Jahr fällt.
+
+## Überwachung
+
+<img src="../images/de/monitoring.png" width="300" alt="Überwachung">
+
+Unter „Überwachung“ im Menü stehen die letzten 90 Tage:
+
+- **Isolationswiderstand:** der niedrigste Wert pro Tag zwischen PV-Modulen und Erde, dazu die
+  Grenze, ab der der Wechselrichter abschaltet. Niedrige Werte morgens nach Regen sind normal.
+  Fällt der Wert über Wochen, deutet das auf Feuchtigkeit oder ein beschädigtes Kabel hin, bevor
+  der Wechselrichter abschaltet.
+- **PV-Strings:** Ertrag der beiden Eingänge des Masters pro Tag. Erscheint nur, wenn beide
+  Eingänge belegt sind.
+- **Netzspannung und Einspeisegrenze:** höchste Phasenspannung pro Tag, die Zeit bei 253 V oder
+  mehr und die Zeit an der Einspeisegrenze. In beiden Fällen regelt der Wechselrichter ab. Mit
+  Prognose schätzt ReCT, wie viel Energie dabei verloren ging. Das hilft im Gespräch mit dem
+  Netzbetreiber, wenn die Spannung oft zu hoch ist.
+
+Mit „Warnungen der Überwachung“ unter [Benachrichtigungen](#benachrichtigungen) meldet ReCT
+einmal am Tag für den Vortag, wenn der Isolationswiderstand unter die Hälfte seines üblichen
+Werts fällt (oder unter das Doppelte der Grenze) und wenn ein String weniger als 70 % seines
+üblichen Anteils liefert. ReCT vergleicht dafür mit den 30 Tagen davor.
+
+## Berichte
+
+<img src="../images/de/report.png" width="300" alt="Bericht">
+
+Unter „Berichte“ im Menü steht ein Bericht für einen Monat oder ein Jahr: Erzeugung, Verbrauch,
+Netzbezug, Einspeisung, Autarkie, Eigenverbrauch, Vergleich mit dem Vorjahr und dem Soll-Ertrag,
+bester Tag, Batterie und Netz. „Drucken / als PDF speichern“ öffnet den Druckdialog des
+Browsers; dort wählst du einen Drucker oder „Als PDF speichern“.
+
+Mit „Monats- und Jahresbericht“ unter [Benachrichtigungen](#benachrichtigungen) kommt am ersten
+Tag jedes Monats ab 8 Uhr eine kurze Zusammenfassung des Vormonats, am 1. Januar zusätzlich die
+des Vorjahrs.
 
 ## Fragen und Probleme
 

@@ -952,6 +952,166 @@ async def main():
 
     # language files: same keys everywhere, every API error code translated
     import re
+    # forecast, battery health, monitoring, reports
+    from rect import insights, plant as plant_mod
+    from rect import notify as notify_mod2
+    from datetime import timedelta as _td
+    import time as _t
+    inv5 = hub.attach("0000A000000005", "test")
+    for name, value in {
+        "power_mng.n_batteries": 1, "dc_conv.dc_conv_struct[0].p_dc_lp": 4000.0, "dc_conv.dc_conv_struct[1].p_dc_lp": 2000.0,
+        "g_sync.p_ac_grid_sum_lp": -6000.0, "g_sync.p_ac_load_sum_lp": 500.0, "battery.soh": 0.95, "battery.cycles": 300.0,
+        "battery.temperature": 21.0, "iso_struct.Riso": 800000.0, "iso_struct.r_min": 400000.0, "g_sync.u_l_rms[0]": 254.0,
+        "g_sync.u_l_rms[1]": 231.0, "g_sync.u_l_rms[2]": 232.0, "buf_v_control.power_reduction_max_solar_grid": 6100.0,
+        "power_mng.bat_next_calib_date": 1800000000,
+    }.items():
+        inv5.update(name, value)
+    t5 = _t.time()
+    inv5.accumulate(t5)
+    inv5.accumulate(t5 + 10)
+    hub.flush(inv5)
+    today5 = datetime.fromtimestamp(t5, config.TZ).date().isoformat()
+    st = db.one("SELECT * FROM daily_stats WHERE sn = ? AND day = ?", inv5.sn, today5)
+    check(st is not None and abs(st["soh"] - 0.95) < 1e-6 and st["cycles"] == 300 and st["u_max"] == 254 and st["u_high_s"] == 20
+          and st["limit_s"] == 20 and st["riso_min"] == 800000 and st["bat_temp_min"] == 21 and st["calib_ts"] == 1800000000,
+          f"daily stats written {dict(st) if st else None}")
+    s5 = db.one("SELECT u_max FROM samples WHERE sn = ? ORDER BY ts DESC LIMIT 1", inv5.sn)
+    check(s5 and s5["u_max"] == 254, "highest voltage per sample")
+    inv5.update("iso_struct.Riso", 700000.0)
+    inv5.update("g_sync.u_l_rms[0]", 250.0)
+    inv5.update("battery.temperature", 25.0)
+    inv5.accumulate(t5 + 20)
+    hub.flush(inv5)
+    st = db.one("SELECT * FROM daily_stats WHERE sn = ? AND day = ?", inv5.sn, today5)
+    check(st["riso_min"] == 700000 and st["u_max"] == 254 and st["u_high_s"] == 20 and st["limit_s"] == 30
+          and st["bat_temp_min"] == 21 and st["bat_temp_max"] == 25, f"daily stats merged {dict(st)}")
+
+    # warnings: insulation far below its usual value, one string far below its usual share
+    for i in range(1, 12):
+        d = date(2025, 11, i)
+        db.run("INSERT INTO daily_stats (sn, day, riso_min, r_min) VALUES (?, ?, ?, ?)", inv5.sn, d.isoformat(),
+               2e6 if i < 11 else 0.6e6, 4e5)
+        noon = int(datetime(2025, 11, i, 10, tzinfo=config.TZ).timestamp())
+        for k in range(24):
+            db.run("INSERT INTO samples (sn, ts, pv1, pv2) VALUES (?, ?, ?, ?)", inv5.sn, noon + k * 300, 1000.0,
+                   1000.0 if i < 11 else 200.0)
+    iso = insights.iso_warning(db, inv5.sn, date(2025, 11, 11))
+    check(iso and iso["usual"] == 2e6, f"insulation warning {iso}")
+    check(insights.iso_warning(db, inv5.sn, date(2025, 11, 10)) is None, "no insulation warning on a normal day")
+    sw = insights.string_warning(db, inv5.sn, date(2025, 11, 11))
+    check(sw and sw["string"] == 2 and abs(sw["usual"] - 0.5) < 1e-6, f"string warning {sw}")
+    check(insights.string_warning(db, inv5.sn, date(2025, 11, 10)) is None, "no string warning on a normal day")
+
+    # weather services: answers parsed, nothing leaves the server while the feature is off
+    calls = []
+
+    async def fake_get(url, params):
+        calls.append((url, params))
+        if "lat" in params:
+            return {"outputs": {"monthly": {"fixed": [{"month": m, "E_m": 100.0} for m in range(1, 13)]}}}
+        start = int(datetime.fromisoformat(today5).replace(tzinfo=config.TZ).timestamp()) // 3600 * 3600
+        return {"hourly": {"time": [start + h * 3600 for h in range(48)], "global_tilted_irradiance": [500.0] * 48}}
+
+    try:
+        plant_mod.check_setup({"lat": 99, "lon": 9, "arrays": [{"kwp": 5, "tilt": 30, "azimuth": 180}]})
+        check(False, "bad latitude refused")
+    except plant_mod.InvalidSetup as exc:
+        check(exc.code == "invalid_location", "bad latitude refused")
+    weather = plant_mod.Weather(db)
+    weather._get = fake_get
+    async with TestClient(TestServer(make_app(db, hub, weather=weather))) as admin:
+        await admin.post("/api/login", json={"username": "admin", "password": "adminpass1"})
+        b5 = f"/api/inverters/{inv5.sn}"
+        r = await admin.get(f"{b5}/forecast")
+        check(r.status == 403 and (await r.json())["error"] == "forecast_disabled", "forecast off by default")
+        for f in ("battery", "monitoring", "reports"):
+            r = await admin.get(f"{b5}/{'report' if f == 'reports' else f}")
+            check(r.status == 403 and (await r.json())["error"] == f"{f}_disabled", f"{f} off by default")
+        r = await admin.post(f"{b5}/plant", json={"lat": 48.1, "lon": 11.6, "arrays": [{"kwp": 5, "tilt": 30, "azimuth": 180}]})
+        check(r.status == 403, "plant setup needs the feature")
+        await admin.post(f"{b5}/plant", json={})  # refused
+        await weather.update()
+        check(calls == [], "no weather requests while the forecast is off")
+        for f in ("forecast", "battery", "monitoring", "reports"):
+            await admin.post(f"/api/admin/{f}", json={"mode": "all"})
+        me = await (await admin.get("/api/me")).json()
+        check(all(me[f] for f in ("forecast", "battery", "monitoring", "reports")), "features in /api/me")
+        r = await admin.post(f"{b5}/plant", json={"lat": 48.1, "lon": 11.6, "arrays": [{"kwp": 5, "tilt": 30, "azimuth": 400}]})
+        check(r.status == 400 and (await r.json())["error"] == "invalid_arrays", "bad azimuth refused")
+        setup = {"lat": 48.13742, "lon": 11.57549, "loss": 10,
+                 "arrays": [{"kwp": 5, "tilt": 30, "azimuth": 90}, {"kwp": 3, "tilt": 30, "azimuth": 270}]}
+        r = await admin.post(f"{b5}/plant", json=setup)
+        check(r.status == 200, "plant setup saved")
+        await weather.update()
+        fc_calls = [p for u, p in calls if "latitude" in p]
+        check(len(fc_calls) == 2 and fc_calls[0]["latitude"] == 48.14 and fc_calls[0]["longitude"] == 11.58
+              and fc_calls[0]["azimuth"] == -90 and fc_calls[1]["azimuth"] == 90, f"forecast request: rounded, south = 0 {fc_calls[:1]}")
+        pv_calls = [p for u, p in calls if "lat" in p]
+        check(len(pv_calls) == 2 and pv_calls[0]["aspect"] == -90 and pv_calls[0]["lat"] == 48.14, f"PVGIS request {pv_calls[:1]}")
+        got = await (await admin.get(f"{b5}/plant")).json()
+        check(got["setup"]["arrays"][1]["azimuth"] == 270, "plant setup read back")
+        fc = await (await admin.get(f"{b5}/forecast")).json()
+        hour = next(h for h in fc["days"][0]["hours"] if h["expected_w"] is not None)
+        check(abs(hour["expected_w"] - 500 * 8 * 0.9) < 1e-6, f"expected power of both arrays {hour['expected_w']}")
+        tg = await (await admin.get(f"{b5}/target?year=2025")).json()
+        check(tg["expected_year_kwh"] == 2400 and tg["months"][10]["expected_kwh"] == 200, f"expected yield per month {tg['expected_year_kwh']}")
+        calls.clear()
+        await weather.update()
+        check(len([p for u, p in calls if "lat" in p]) == 0, "PVGIS fetched once per setup")
+        bat = await (await admin.get(f"{b5}/battery")).json()
+        check(bat["current"]["soh"] == 0.95 and bat["days"] and bat["days"][-1]["cycles"] == 300, f"battery view {bat['current']}")
+        mon = await (await admin.get(f"{b5}/monitoring")).json()
+        check(mon["days"] and mon["days"][-1]["u_high_s"] == 20 and mon["u_high_v"] == 253, "monitoring view")
+        db.run("INSERT INTO daily (sn, day, pv_wh, ext_wh, house_wh, import_wh, export_wh, charge_wh, discharge_wh) "
+               "VALUES (?, '2025-11-05', 20000, 0, 10000, 2000, 12000, 3000, 2500), (?, '2024-11-05', 10000, 0, 9000, 3000, 4000, 0, 0)",
+               inv5.sn, inv5.sn)
+        rep = await (await admin.get(f"{b5}/report?period=2025-11")).json()
+        check(rep["totals"]["days"] == 1 and abs(rep["totals"]["autarky"] - 0.8) < 1e-9 and rep["previous"]["pv_wh"] == 10000
+              and rep["expected_kwh"] == 200 and rep["best_day"]["day"] == "2025-11-05", f"monthly report {rep['totals']}")
+        yr = await (await admin.get(f"{b5}/report?period=2025")).json()
+        check(yr["expected_kwh"] == 2400 and yr["totals"]["days"] >= 1, "yearly report")
+        r = await admin.delete(f"{b5}/plant")
+        check(r.status == 200 and (await (await admin.get(f"{b5}/plant")).json())["setup"] is None, "plant setup deleted")
+        await admin.post(f"{b5}/plant", json=setup)
+        r = await admin.post("/api/notify", json={"offline_min": 0, "faults": False, "soc_below": 0, "warnings": True,
+                                                  "reports": True, "ntfy_topic": "", "lang": "de"})
+        check(r.status == 200 and notify_mod2.prefs(db, 1)["warnings"] and notify_mod2.prefs(db, 1)["reports"], "warning and report prefs stored")
+        r = await admin.post("/api/notify", json={"offline_min": 0, "faults": False, "soc_below": 0, "warnings": "yes",
+                                                  "reports": True, "ntfy_topic": "", "lang": "de"})
+        check(r.status == 400, "warning pref must be a bool")
+
+    # notifications: warnings once per condition, reports once per period
+    sent2 = []
+
+    async def fake_send(user_id, title, body, tag):
+        sent2.append((title, body, tag))
+        return 1
+
+    n2 = notify_mod2.Notifier(db, hub)
+    n2.send = fake_send
+    p2 = notify_mod2.prefs(db, 1)
+    day_after = datetime(2025, 11, 12, 9, tzinfo=config.TZ).timestamp()
+    await n2.check_warnings(1, p2, inv5, day_after)
+    kinds = sorted(tag.split(":")[1] for _, _, tag in sent2)
+    check(kinds == ["iso", "string"] and "600 kΩ" in sent2[0][1] + sent2[1][1], f"warnings sent {sent2}")
+    sent2.clear()
+    await n2.check_warnings(1, p2, inv5, day_after + 60)
+    check(sent2 == [], "warnings sent once")
+    first = datetime(2025, 12, 1, 9, tzinfo=config.TZ).timestamp()
+    await n2.check_reports(1, p2, inv5, first - 7200)
+    check(sent2 == [], "no report before 8:00")
+    await n2.check_reports(1, p2, inv5, first)
+    check(len(sent2) == 1 and "2025-11" in sent2[0][0] and "Autarkie 80 %" in sent2[0][1] and "+100 %" in sent2[0][1],
+          f"monthly report sent {sent2}")
+    await n2.check_reports(1, p2, inv5, first + 60)
+    check(len(sent2) == 1, "monthly report sent once")
+    sent2.clear()
+    await n2.check_reports(1, p2, inv5, datetime(2026, 1, 1, 9, tzinfo=config.TZ).timestamp())
+    # December has no data: only the yearly report goes out
+    check(len(sent2) == 1 and sent2[0][0].endswith(" 2025"), f"yearly report {sent2}")
+    check(db.one("SELECT COUNT(*) AS n FROM notify_state WHERE sn = ? AND kind LIKE 'report:%'", inv5.sn)["n"] <= 2,
+          "old report markers removed")
+
     i18n = Path(__file__).resolve().parent.parent / "static" / "assets" / "i18n"
 
     def keys(node, prefix=""):
@@ -968,6 +1128,9 @@ async def main():
     codes = set(re.findall(r'ApiError\(\d+, "([a-z_]+)"\)', web_src))
     eco_src = (Path(__file__).resolve().parent.parent / "rect" / "economics.py").read_text(encoding="utf-8")
     codes |= set(re.findall(r'Invalid\("([a-z_]+)"\)', eco_src))
+    plant_src = (Path(__file__).resolve().parent.parent / "rect" / "plant.py").read_text(encoding="utf-8")
+    codes |= set(re.findall(r'"(invalid_[a-z_]+)"', plant_src))
+    codes |= {f"{f}_disabled" for f in ("forecast", "battery", "monitoring", "reports")}
     missing = sorted(c for c in codes if f"errors.{c}" not in en)
     check(codes and not missing, f"API error codes translated (missing {missing})")
 

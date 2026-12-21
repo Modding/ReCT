@@ -168,10 +168,16 @@ the admin enables. Details: [user guide](docs/en/user-guide.md#data-export).
 - **Economics:** savings, feed-in revenue, self-sufficiency and self-consumption per month and
   year, with fixed prices, time-of-use tariffs, uploaded CSV prices or day-ahead exchange
   prices from aWATTar.
+- **Forecast & expected yield:** PV forecast for today and tomorrow (Open-Meteo) with good
+  times for large consumers, and the expected yield per month (PVGIS) next to the actual one.
+- **Battery health:** state of health, cycles, temperatures and the next calibration over time.
+- **Monitoring:** insulation resistance, PV strings, grid voltage and feed-in limit, with the
+  energy lost by limits and warnings when insulation or a string drops.
+- **Reports:** monthly and yearly report, printable and as a notification.
 - **Branding:** name, colours, logo and footer of an instance; the source link and the
   disclaimer always stay.
 
-Notifications and economics have the same three modes as the API (off by default). Details:
+All of these have the same three modes as the API (off by default). Details:
 [user guide](docs/en/user-guide.md#notifications), [operator guide](docs/en/operator-guide.md#administration).
 
 ## Legal notice and privacy policy

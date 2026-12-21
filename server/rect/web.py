@@ -18,7 +18,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-from . import access, apikeys, auth, brand, config, economics, export, history, notify, slave_history
+from . import access, apikeys, auth, brand, config, economics, export, history, insights, notify, plant, slave_history
 from .db import Database
 from .live import BUCKET_S, DAILY_FIELDS, SAMPLE_FIELDS, SN_RE, Hub, Inverter, day_bounds
 
@@ -45,6 +45,7 @@ DB = web.AppKey("db", Database)
 HUB = web.AppKey("hub", Hub)
 NOTIFIER = web.AppKey("notifier", notify.Notifier)
 MARKET = web.AppKey("market", economics.MarketPrices)
+WEATHER = web.AppKey("weather", plant.Weather)
 USER_COLUMNS = "u.id, u.username, u.is_admin, " + ", ".join(f"u.{f}_enabled" for f in access.FEATURES)
 
 login_limiter = auth.Limiter(max_failures=5, window_s=300)
@@ -352,6 +353,10 @@ async def me(request: web.Request) -> web.Response:
             "export": access.allowed(db, "export", user),
             "notify": access.allowed(db, "notify", user),
             "economics": access.allowed(db, "economics", user),
+            "forecast": access.allowed(db, "forecast", user),
+            "battery": access.allowed(db, "battery", user),
+            "monitoring": access.allowed(db, "monitoring", user),
+            "reports": access.allowed(db, "reports", user),
             "retention_days": config.RETENTION_DAYS,
         }
     )
@@ -679,7 +684,11 @@ async def set_notify(request: web.Request) -> web.Response:
         raise ApiError(400, "ntfy_topic_invalid")
     if not re.fullmatch(r"[a-z]{2}", lang):
         lang = "en"
-    values = {"offline_min": offline_min, "faults": data["faults"], "soc_below": soc_below, "ntfy_topic": topic, "lang": lang}
+    warnings, reports = data.get("warnings", False), data.get("reports", False)
+    if not isinstance(warnings, bool) or not isinstance(reports, bool):
+        raise ApiError(400, "invalid_request")
+    values = {"offline_min": offline_min, "faults": data["faults"], "soc_below": soc_below, "warnings": warnings,
+              "reports": reports, "ntfy_topic": topic, "lang": lang}
     notify.save_prefs(request.app[DB], user["id"], values)
     return web.json_response({"ok": True})
 
@@ -1028,6 +1037,8 @@ def admin_set_mode(feature: str):
         if mode not in access.MODES:
             raise ApiError(400, "invalid_request")
         request.app[DB].set_setting(f"{feature}.mode", mode)
+        if feature == "forecast":
+            request.app[WEATHER].poke()
         return web.json_response({"ok": True, "mode": mode})
 
     return handler
@@ -1129,11 +1140,79 @@ async def admin_unlink(request: web.Request) -> web.Response:
     return web.json_response({"ok": True})
 
 
+# -- forecast, battery, monitoring, reports ---------------------------------------
+
+
+def feature_inverter(request: web.Request, feature: str) -> Inverter:
+    """The system of the URL, for users with the feature."""
+    user = require_user(request)
+    if not access.allowed(request.app[DB], feature, user):
+        raise ApiError(403, f"{feature}_disabled")
+    return inverter_for(request, user)
+
+
+async def get_plant(request: web.Request) -> web.Response:
+    inv = feature_inverter(request, "forecast")
+    return web.json_response({"setup": plant.get_setup(request.app[DB], inv.sn), "max_arrays": plant.MAX_ARRAYS,
+                              "default_loss": plant.DEFAULT_LOSS})
+
+
+async def set_plant(request: web.Request) -> web.Response:
+    """Everyone who sees a system may edit its location and arrays, like its prices."""
+    inv = feature_inverter(request, "forecast")
+    try:
+        setup = plant.check_setup(await read_json(request))
+    except plant.InvalidSetup as exc:
+        raise ApiError(400, exc.code) from None
+    plant.save_setup(request.app[DB], inv.sn, setup)
+    request.app[WEATHER].poke()
+    return web.json_response({"ok": True})
+
+
+async def delete_plant(request: web.Request) -> web.Response:
+    inv = feature_inverter(request, "forecast")
+    plant.delete_setup(request.app[DB], inv.sn)
+    return web.json_response({"ok": True})
+
+
+async def forecast_view(request: web.Request) -> web.Response:
+    inv = feature_inverter(request, "forecast")
+    return web.json_response(insights.forecast_view(request.app[DB], inv.sn))
+
+
+async def target_view(request: web.Request) -> web.Response:
+    inv = feature_inverter(request, "forecast")
+    year = request.query.get("year", "")
+    year = int(year) if re.fullmatch(r"\d{4}", year) else datetime.now(config.TZ).year
+    return web.json_response(insights.target_view(request.app[DB], inv.sn, year))
+
+
+async def battery_view(request: web.Request) -> web.Response:
+    inv = feature_inverter(request, "battery")
+    return web.json_response(insights.battery_view(request.app[DB], inv.sn, inv))
+
+
+async def monitoring_view(request: web.Request) -> web.Response:
+    inv = feature_inverter(request, "monitoring")
+    return web.json_response(insights.monitoring_view(request.app[DB], inv.sn))
+
+
+async def report_view(request: web.Request) -> web.Response:
+    inv = feature_inverter(request, "reports")
+    period = request.query.get("period", "")
+    if not PERIOD_RE.match(period):
+        period = datetime.now(config.TZ).strftime("%Y-%m")
+    data = insights.report(request.app[DB], inv.sn, period)
+    data["name"] = inv.name or inv.sn
+    return web.json_response(data)
+
+
 # -- app --------------------------------------------------------------------
 
 
 def make_app(
-    db: Database, hub: Hub, notifier: notify.Notifier | None = None, market: economics.MarketPrices | None = None
+    db: Database, hub: Hub, notifier: notify.Notifier | None = None, market: economics.MarketPrices | None = None,
+    weather: plant.Weather | None = None,
 ) -> web.Application:
     # 4 MiB: room for a year of 15-minute prices (CSV) and a logo upload; other requests are small.
     app = web.Application(middlewares=[middleware], client_max_size=4 * 1024 * 1024)
@@ -1141,6 +1220,7 @@ def make_app(
     app[HUB] = hub
     app[NOTIFIER] = notifier or notify.Notifier(db, hub)
     app[MARKET] = market or economics.MarketPrices(db)
+    app[WEATHER] = weather or plant.Weather(db)
     r = app.router
     r.add_get("/", index)
     r.add_get("/sw.js", versioned("sw.js", "text/javascript"))
@@ -1172,6 +1252,14 @@ def make_app(
     r.add_post("/api/inverters/{sn}/tariffs", add_tariff)
     r.add_delete(r"/api/inverters/{sn}/tariffs/{tariff_id:\d+}", delete_tariff)
     r.add_post("/api/inverters/{sn}/prices", upload_prices)
+    r.add_get("/api/inverters/{sn}/plant", get_plant)
+    r.add_post("/api/inverters/{sn}/plant", set_plant)
+    r.add_delete("/api/inverters/{sn}/plant", delete_plant)
+    r.add_get("/api/inverters/{sn}/forecast", forecast_view)
+    r.add_get("/api/inverters/{sn}/target", target_view)
+    r.add_get("/api/inverters/{sn}/battery", battery_view)
+    r.add_get("/api/inverters/{sn}/monitoring", monitoring_view)
+    r.add_get("/api/inverters/{sn}/report", report_view)
     r.add_delete("/api/inverters/{sn}/prices", delete_prices)
 
     r.add_get("/api/keys", list_keys)

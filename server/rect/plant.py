@@ -1,0 +1,193 @@
+"""Location and PV arrays of a system, and the weather data computed from them:
+the PV forecast per hour (Open-Meteo) and the long-term expected yield per month (PVGIS).
+
+Only the rounded coordinates (about 1 km) and the geometry of the arrays leave the
+server, and only while the admin has the forecast feature switched on. No data of
+the system itself is sent.
+
+Expected power of an array: irradiance on its plane (W/m²) / 1000 × kWp × (1 - losses).
+"""
+
+import asyncio
+import json
+import logging
+import time
+
+import aiohttp
+
+from . import access, config
+from .db import Database
+
+log = logging.getLogger("rect.plant")
+
+MAX_ARRAYS = 6
+REFRESH_S = 3600
+PAST_DAYS = 2  # recent hours are overwritten with the later, better runs
+FORECAST_DAYS = 3
+COORD_DIGITS = 2  # about 1 km
+DEFAULT_LOSS = 14.0  # percent, the PVGIS default
+
+
+class InvalidSetup(ValueError):
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
+
+
+def _num(value, low: float, high: float, code: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not low <= value <= high:
+        raise InvalidSetup(code)
+    return float(value)
+
+
+def check_setup(data: dict) -> dict:
+    """A setup from the web form: location, arrays (kWp, tilt, azimuth with 180 = south), losses."""
+    lat = _num(data.get("lat"), -90, 90, "invalid_location")
+    lon = _num(data.get("lon"), -180, 180, "invalid_location")
+    arrays = data.get("arrays")
+    if not isinstance(arrays, list) or not 1 <= len(arrays) <= MAX_ARRAYS:
+        raise InvalidSetup("invalid_arrays")
+    checked = []
+    for item in arrays:
+        if not isinstance(item, dict):
+            raise InvalidSetup("invalid_arrays")
+        checked.append({
+            "kwp": _num(item.get("kwp"), 0.1, 1000, "invalid_arrays"),
+            "tilt": _num(item.get("tilt"), 0, 90, "invalid_arrays"),
+            "azimuth": _num(item.get("azimuth"), 0, 360, "invalid_arrays"),
+        })
+    loss = _num(data.get("loss", DEFAULT_LOSS), 0, 50, "invalid_arrays")
+    return {"lat": lat, "lon": lon, "arrays": checked, "loss": loss}
+
+
+def get_setup(db: Database, sn: str) -> dict | None:
+    row = db.one("SELECT lat, lon, arrays, loss FROM plant_setup WHERE sn = ?", sn)
+    if row is None:
+        return None
+    return {"lat": row["lat"], "lon": row["lon"], "arrays": json.loads(row["arrays"]), "loss": row["loss"]}
+
+
+def save_setup(db: Database, sn: str, setup: dict) -> None:
+    """Stores a setup; forecast and expected yield are computed anew."""
+    db.run("BEGIN")
+    try:
+        db.run(
+            """INSERT INTO plant_setup (sn, lat, lon, arrays, loss, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+               ON CONFLICT(sn) DO UPDATE SET lat = excluded.lat, lon = excluded.lon, arrays = excluded.arrays,
+                 loss = excluded.loss, updated_at = excluded.updated_at""",
+            sn, setup["lat"], setup["lon"], json.dumps(setup["arrays"]), setup["loss"], int(time.time()),
+        )
+        db.run("DELETE FROM pvgis WHERE sn = ?", sn)
+        db.run("DELETE FROM forecast WHERE sn = ? AND ts > ?", sn, int(time.time()) - PAST_DAYS * 86400)
+        db.run("COMMIT")
+    except BaseException:
+        db.run("ROLLBACK")
+        raise
+
+
+def delete_setup(db: Database, sn: str) -> None:
+    db.run("DELETE FROM plant_setup WHERE sn = ?", sn)
+    db.run("DELETE FROM pvgis WHERE sn = ?", sn)
+
+
+class Weather:
+    """Fetches the forecast every hour and the expected yield once per setup."""
+
+    def __init__(self, db: Database):
+        self.db = db
+        self.session: aiohttp.ClientSession | None = None
+        self.wakeup = asyncio.Event()
+
+    def poke(self) -> None:
+        self.wakeup.set()
+
+    async def _get(self, url: str, params: dict) -> dict:
+        if self.session is None:
+            self.session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30))
+        async with self.session.get(url, params=params, allow_redirects=False) as response:
+            response.raise_for_status()
+            data = await response.json(content_type=None)
+        if not isinstance(data, dict):
+            raise ValueError("unexpected answer")
+        return data
+
+    async def fetch_forecast(self, setup: dict) -> dict[int, float]:
+        """Expected W per hour, keyed by the start of the hour (UTC)."""
+        watts: dict[int, float] = {}
+        for array in setup["arrays"]:
+            params = {
+                "latitude": round(setup["lat"], COORD_DIGITS),
+                "longitude": round(setup["lon"], COORD_DIGITS),
+                "hourly": "global_tilted_irradiance",
+                "tilt": round(array["tilt"]),
+                "azimuth": round(array["azimuth"] - 180),  # Open-Meteo: 0 = south, -90 = east
+                "past_days": PAST_DAYS,
+                "forecast_days": FORECAST_DAYS,
+                "timezone": "GMT",
+                "timeformat": "unixtime",
+            }
+            if config.OPEN_METEO_KEY:
+                params["apikey"] = config.OPEN_METEO_KEY
+            hourly = (await self._get(config.OPEN_METEO_URL, params)).get("hourly") or {}
+            # Radiation is the mean of the hour before the time stamp.
+            for ts, gti in zip(hourly.get("time") or [], hourly.get("global_tilted_irradiance") or []):
+                if isinstance(ts, int) and isinstance(gti, (int, float)) and 0 <= gti < 2000:
+                    start = ts - 3600
+                    watts[start] = watts.get(start, 0.0) + gti * array["kwp"] * (1 - setup["loss"] / 100)
+        return watts
+
+    async def fetch_pvgis(self, setup: dict) -> dict[int, float]:
+        """Expected kWh per month of a typical year."""
+        months: dict[int, float] = {}
+        for array in setup["arrays"]:
+            params = {
+                "lat": round(setup["lat"], COORD_DIGITS),
+                "lon": round(setup["lon"], COORD_DIGITS),
+                "peakpower": array["kwp"],
+                "loss": setup["loss"],
+                "angle": round(array["tilt"]),
+                "aspect": round(array["azimuth"] - 180),  # PVGIS: 0 = south, 90 = west
+                "outputformat": "json",
+            }
+            data = await self._get(config.PVGIS_URL, params)
+            for item in ((data.get("outputs") or {}).get("monthly") or {}).get("fixed") or []:
+                month, kwh = item.get("month"), item.get("E_m")
+                if isinstance(month, int) and 1 <= month <= 12 and isinstance(kwh, (int, float)) and kwh >= 0:
+                    months[month] = months.get(month, 0.0) + kwh
+        return months
+
+    async def update(self) -> None:
+        if access.mode(self.db, "forecast") == "off":
+            return  # nothing leaves the server while the feature is off
+        for row in self.db.q("SELECT sn FROM plant_setup"):
+            sn, setup = row["sn"], get_setup(self.db, row["sn"])
+            try:
+                watts = await self.fetch_forecast(setup)
+                for ts, value in watts.items():
+                    self.db.run("INSERT OR REPLACE INTO forecast (sn, ts, watts) VALUES (?, ?, ?)", sn, ts, value)
+            except Exception as exc:
+                log.warning("forecast for %s: %s", sn, exc)
+            if self.db.one("SELECT 1 FROM pvgis WHERE sn = ?", sn) is None:
+                try:
+                    months = await self.fetch_pvgis(setup)
+                    if len(months) == 12:
+                        for month, kwh in months.items():
+                            self.db.run("INSERT OR REPLACE INTO pvgis (sn, month, kwh) VALUES (?, ?, ?)", sn, month, kwh)
+                except Exception as exc:
+                    log.warning("expected yield for %s: %s", sn, exc)
+
+    async def run(self) -> None:
+        while True:
+            try:
+                await self.update()
+            except Exception:
+                log.exception("weather update failed")
+            self.wakeup.clear()
+            try:
+                await asyncio.wait_for(self.wakeup.wait(), REFRESH_S)
+            except asyncio.TimeoutError:
+                pass
+
+    async def close(self) -> None:
+        if self.session is not None:
+            await self.session.close()

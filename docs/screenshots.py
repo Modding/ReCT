@@ -38,7 +38,7 @@ from rctclient.registry import REGISTRY  # noqa: E402
 from rctclient.types import Command  # noqa: E402
 from rctclient.utils import encode_value  # noqa: E402
 
-from rect import apikeys, auth, brand, config, economics  # noqa: E402
+from rect import apikeys, auth, brand, config, economics, plant  # noqa: E402
 from rect.__main__ import bootstrap_admin  # noqa: E402
 from rect.db import Database  # noqa: E402
 from rect.ingest import Connection  # noqa: E402
@@ -153,7 +153,7 @@ def fill_history(db: Database, hub: Hub) -> None:
     today = datetime.now(config.TZ).date()
     columns = ", ".join(SAMPLE_FIELDS)
     marks = ", ".join("?" * (len(SAMPLE_FIELDS) + 2))
-    first = today.replace(day=1) - timedelta(days=0)
+    first = (today.replace(day=1) - timedelta(days=1)).replace(day=1)  # previous month too, for the report
     day = first
     while day <= today:
         sunshine = 0.95 if day == today else 0.25 + 0.7 * rng.random()
@@ -161,6 +161,33 @@ def fill_history(db: Database, hub: Hub) -> None:
             db.run(f"INSERT OR REPLACE INTO samples (sn, ts, {columns}) VALUES ({marks})", MASTER_SN, *row)
         hub.update_daily(MASTER_SN, day)
         day += timedelta(days=1)
+
+
+def fill_insights(db: Database) -> None:
+    """Invented location, arrays, forecast, expected yield and daily battery and grid figures."""
+    rng = random.Random(7)
+    today = datetime.now(config.TZ).date()
+    plant.save_setup(db, MASTER_SN, plant.check_setup(
+        {"lat": 50.0, "lon": 8.0, "loss": 14, "arrays": [{"kwp": 6.0, "tilt": 35, "azimuth": 180}, {"kwp": 3.5, "tilt": 35, "azimuth": 270}]}))
+    for month, kwh in enumerate((220, 340, 620, 860, 1010, 1040, 1060, 930, 700, 470, 260, 190), start=1):
+        db.run("INSERT OR REPLACE INTO pvgis (sn, month, kwh) VALUES (?, ?, ?)", MASTER_SN, month, kwh)
+    for offset in (0, 1):
+        start, _ = day_bounds(today + timedelta(days=offset))
+        for h in range(24):
+            sun = max(0.0, math.sin(math.pi * (h + 0.5 - 8.2) / 8.6)) if 8.2 < h + 0.5 < 16.8 else 0.0
+            db.run("INSERT OR REPLACE INTO forecast (sn, ts, watts) VALUES (?, ?, ?)", MASTER_SN, start + h * 3600,
+                   8200 * sun * (0.9 if offset == 0 else 0.6))
+    for back in range(90, -1, -1):
+        day = today - timedelta(days=back)
+        db.run(
+            """INSERT OR REPLACE INTO daily_stats (sn, day, soh, cycles, capacity_ah, charged_ah, discharged_ah,
+                 bat_temp_min, bat_temp_max, calib_ts, riso_min, r_min, u_max, u_high_s, limit_w, limit_s)
+               VALUES (?, ?, ?, ?, 50, ?, ?, ?, ?, ?, ?, 400000, ?, ?, 6000, ?)""",
+            MASTER_SN, day.isoformat(), 0.962 - (90 - back) * 0.00004, 410 + (90 - back) * 0.8, 9000 + back, 8800 + back,
+            14 + 3 * rng.random(), 22 + 5 * rng.random(), int(time.time()) + 40 * 86400,
+            (2.4 + 0.8 * rng.random()) * 1e6, 241 + 9 * rng.random() + (4 if back % 17 == 3 else 0),
+            600 if back % 17 == 3 else 0, 1800 if back % 11 == 2 else 0,
+        )
 
 
 DB: Database
@@ -185,6 +212,7 @@ async def start_server() -> tuple[str, int]:
             break
         await asyncio.sleep(0.1)
     fill_history(db, hub)
+    fill_insights(db)
 
     now = int(time.time())
     for name, password in ((USER, USER_PASSWORD), (FAMILY, "demo-family-1")):
@@ -200,6 +228,8 @@ async def start_server() -> tuple[str, int]:
     db.set_setting("export.mode", "all")
     db.set_setting("notify.mode", "all")
     db.set_setting("economics.mode", "all")
+    for feature in ("forecast", "battery", "monitoring", "reports"):
+        db.set_setting(f"{feature}.mode", "all")
     db.set_setting("notify.ntfy_url", "https://ntfy.example.org")
     year_start = date(datetime.now(config.TZ).year, 1, 1)
     economics.save_tariff(db, MASTER_SN, economics.check_tariff(
@@ -287,6 +317,14 @@ async def capture(browser, base: str, lang: str) -> None:
     await shoot(page, out / "notify.png")
     await view(page, "economics", 'form[data-form="tariff"]')
     await shoot(page, out / "economics.png")
+    await view(page, "forecast", 'form[data-form="plant"]')
+    await shoot(page, out / "forecast.png")
+    await view(page, "battery", "svg.chart")
+    await shoot(page, out / "battery.png")
+    await view(page, "monitoring", "svg.chart")
+    await shoot(page, out / "monitoring.png")
+    await view(page, "report", ".report")
+    await shoot(page, out / "report.png")
     await context.close()
 
     # desktop live view

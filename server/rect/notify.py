@@ -1,9 +1,11 @@
 """Notifications per user: Web Push to the installed app and, optionally, ntfy.
 
 Each user picks the rules (table notify_prefs): system offline for N minutes, new
-faults, battery below N %. Once a minute the notifier checks the systems of every
+faults, battery below N %, warnings of the monitoring (insulation, strings) and the
+monthly and yearly report. Once a minute the notifier checks the systems of every
 user with notifications enabled and sends a message when a condition starts and
-when it ends. Active conditions are kept in notify_state, so a restart does not
+when it ends. Monitoring warnings and reports look at finished days, so they are
+worked out once a day. Active conditions are kept in notify_state, so a restart does not
 repeat them. Texts come from the language files of the web app (notify.*).
 
 No e-mail. Web Push needs a VAPID key pair; it is created on the first start and
@@ -24,7 +26,9 @@ from cryptography.hazmat.primitives import serialization
 from py_vapid import Vapid, _check_sub, b64urlencode
 from pywebpush import WebPushException, webpush
 
-from . import access, config
+from datetime import date, datetime, timedelta
+
+from . import access, config, insights
 from .db import Database
 from .live import Hub
 
@@ -37,6 +41,7 @@ MAX_SUBSCRIPTIONS = 10  # per user
 OFFLINE_CHOICES = (0, 15, 30, 60, 120, 360)  # minutes, 0 = off
 SOC_CHOICES = (0, 5, 10, 15, 20, 30)  # percent, 0 = off
 SOC_HYSTERESIS = 5  # the battery warning ends at threshold + 5 %
+REPORT_HOUR = 8  # reports go out on the first day of a month from 8:00 local time
 TOPIC_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 # Push services of the browsers. Subscriptions pointing anywhere else are refused,
 # so nobody can make the server send requests into other networks.
@@ -132,18 +137,25 @@ def vapid_public(db: Database) -> str:
 
 
 def prefs(db: Database, user_id: int) -> dict:
-    row = db.one("SELECT offline_min, faults, soc_below, ntfy_topic, lang FROM notify_prefs WHERE user_id = ?", user_id)
+    row = db.one(
+        "SELECT offline_min, faults, soc_below, warnings, reports, ntfy_topic, lang FROM notify_prefs WHERE user_id = ?",
+        user_id,
+    )
     if row is None:
-        return {"offline_min": 0, "faults": False, "soc_below": 0, "ntfy_topic": "", "lang": "en"}
-    return {**dict(row), "faults": bool(row["faults"])}
+        return {"offline_min": 0, "faults": False, "soc_below": 0, "warnings": False, "reports": False,
+                "ntfy_topic": "", "lang": "en"}
+    return {**dict(row), "faults": bool(row["faults"]), "warnings": bool(row["warnings"]), "reports": bool(row["reports"])}
 
 
 def save_prefs(db: Database, user_id: int, values: dict) -> None:
     db.run(
-        """INSERT INTO notify_prefs (user_id, offline_min, faults, soc_below, ntfy_topic, lang) VALUES (?, ?, ?, ?, ?, ?)
+        """INSERT INTO notify_prefs (user_id, offline_min, faults, soc_below, warnings, reports, ntfy_topic, lang)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(user_id) DO UPDATE SET offline_min = excluded.offline_min, faults = excluded.faults,
-             soc_below = excluded.soc_below, ntfy_topic = excluded.ntfy_topic, lang = excluded.lang""",
-        user_id, values["offline_min"], int(values["faults"]), values["soc_below"], values["ntfy_topic"], values["lang"],
+             soc_below = excluded.soc_below, warnings = excluded.warnings, reports = excluded.reports,
+             ntfy_topic = excluded.ntfy_topic, lang = excluded.lang""",
+        user_id, values["offline_min"], int(values["faults"]), values["soc_below"], int(values.get("warnings", False)),
+        int(values.get("reports", False)), values["ntfy_topic"], values["lang"],
     )
 
 
@@ -172,6 +184,7 @@ class Notifier:
         self.db = db
         self.hub = hub
         self.session: aiohttp.ClientSession | None = None
+        self._daily: dict[str, tuple[date, dict]] = {}  # sn -> day, monitoring warnings of that day
 
     async def send(self, user_id: int, title: str, body: str, tag: str) -> int:
         """Sends one message to all devices and the ntfy topic of a user; returns the number delivered."""
@@ -233,12 +246,82 @@ class Notifier:
             if not access.allowed(self.db, "notify", user):
                 continue
             p = prefs(self.db, user["id"])
-            if not (p["offline_min"] or p["faults"] or p["soc_below"]):
+            p["warnings"] = p["warnings"] and access.allowed(self.db, "monitoring", user)
+            p["reports"] = p["reports"] and access.allowed(self.db, "reports", user)
+            if not (p["offline_min"] or p["faults"] or p["soc_below"] or p["warnings"] or p["reports"]):
                 continue
             for row in self.db.q("SELECT sn FROM user_inverters WHERE user_id = ?", user["id"]):
                 inv = self.hub.get(row["sn"])
                 if inv is not None:
                     await self.check_inverter(user["id"], p, inv, now)
+                    if p["warnings"]:
+                        await self.check_warnings(user["id"], p, inv, now)
+                    if p["reports"]:
+                        await self.check_reports(user["id"], p, inv, now)
+
+    def _warnings(self, sn: str, day: date) -> dict:
+        """Monitoring warnings of a finished day, worked out once per system and day."""
+        cached = self._daily.get(sn)
+        if cached is None or cached[0] != day:
+            found = {}
+            iso = insights.iso_warning(self.db, sn, day)
+            if iso:
+                found["iso"] = iso
+            string = insights.string_warning(self.db, sn, day)
+            if string:
+                found["string"] = string
+            cached = self._daily[sn] = (day, found)
+        return cached[1]
+
+    async def check_warnings(self, user_id: int, p: dict, inv, now: float) -> None:
+        yesterday = datetime.fromtimestamp(now, config.TZ).date() - timedelta(days=1)
+        found = self._warnings(inv.sn, yesterday)
+        state = {r["kind"] for r in self.db.q("SELECT kind FROM notify_state WHERE user_id = ? AND sn = ?", user_id, inv.sn)}
+        lang, name = p["lang"], inv.name or inv.sn
+        for kind, warning in found.items():
+            if kind in state:
+                continue
+            self.db.run("INSERT OR IGNORE INTO notify_state (user_id, sn, kind) VALUES (?, ?, ?)", user_id, inv.sn, kind)
+            if kind == "iso":
+                body = TEXTS.get(lang, "notify.iso_body", name=name, riso=round(warning["riso"] / 1000),
+                                 usual=round((warning["usual"] or warning["riso"]) / 1000))
+            else:
+                body = TEXTS.get(lang, "notify.string_body", name=name, string=warning["string"],
+                                 share=round(warning["share"] * 100), usual=round(warning["usual"] * 100))
+            await self.send(user_id, TEXTS.get(lang, f"notify.{kind}_title", name=name), body, f"{inv.sn}:{kind}")
+        for kind in ("iso", "string"):
+            if kind in state and kind not in found:
+                self.db.run("DELETE FROM notify_state WHERE user_id = ? AND sn = ? AND kind = ?", user_id, inv.sn, kind)
+
+    async def check_reports(self, user_id: int, p: dict, inv, now: float) -> None:
+        """On the first day of a month: the report of the month before; on 1 January also of the year."""
+        local = datetime.fromtimestamp(now, config.TZ)
+        if local.day != 1 or local.hour < REPORT_HOUR:
+            return
+        last = local.date() - timedelta(days=1)
+        periods = [last.strftime("%Y-%m")] + ([str(last.year)] if local.month == 1 else [])
+        lang, name = p["lang"], inv.name or inv.sn
+        for period in periods:
+            kind = f"report:{period}"
+            if self.db.one("SELECT 1 FROM notify_state WHERE user_id = ? AND sn = ? AND kind = ?", user_id, inv.sn, kind):
+                continue
+            self.db.run("DELETE FROM notify_state WHERE user_id = ? AND sn = ? AND kind LIKE ? AND length(kind) = ?",
+                        user_id, inv.sn, "report:%", len(kind))  # keep only the latest month and year
+            self.db.run("INSERT INTO notify_state (user_id, sn, kind) VALUES (?, ?, ?)", user_id, inv.sn, kind)
+            data = insights.report(self.db, inv.sn, period)
+            totals = data["totals"]
+            if totals is None:
+                continue
+            lines = [TEXTS.get(lang, "notify.report_body", generation=round(totals["pv_wh"] / 1000),
+                               consumption=round(totals["house_wh"] / 1000),
+                               autarky=round((totals["autarky"] or 0) * 100))]
+            before = data["previous"]
+            if before and before["pv_wh"] > 0:
+                lines.append(TEXTS.get(lang, "notify.report_previous", change=f"{(totals['pv_wh'] / before['pv_wh'] - 1) * 100:+.0f}"))
+            if data["expected_kwh"]:
+                lines.append(TEXTS.get(lang, "notify.report_expected", share=round(totals["pv_wh"] / 1000 / data["expected_kwh"] * 100)))
+            await self.send(user_id, TEXTS.get(lang, "notify.report_title", name=name, period=period), "\n".join(lines),
+                            f"{inv.sn}:report")
 
     async def check_inverter(self, user_id: int, p: dict, inv, now: float) -> None:
         state = {r["kind"] for r in self.db.q("SELECT kind FROM notify_state WHERE user_id = ? AND sn = ?", user_id, inv.sn)}

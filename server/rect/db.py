@@ -13,6 +13,10 @@ CREATE TABLE IF NOT EXISTS users (
     export_enabled INTEGER NOT NULL DEFAULT 0,  -- data export when the admin allows it per user
     notify_enabled INTEGER NOT NULL DEFAULT 0,  -- notifications when the admin allows them per user
     economics_enabled INTEGER NOT NULL DEFAULT 0,  -- economics page when the admin allows it per user
+    forecast_enabled INTEGER NOT NULL DEFAULT 0,  -- forecast and expected yield, per user
+    battery_enabled INTEGER NOT NULL DEFAULT 0,  -- battery health, per user
+    monitoring_enabled INTEGER NOT NULL DEFAULT 0,  -- insulation, strings, grid voltage, feed-in limit, per user
+    reports_enabled INTEGER NOT NULL DEFAULT 0,  -- monthly and yearly reports, per user
     created_at    INTEGER NOT NULL
 );
 
@@ -58,6 +62,7 @@ CREATE TABLE IF NOT EXISTS samples (
     bat_in   REAL,
     bat_out  REAL,
     soc      REAL,
+    u_max    REAL,  -- highest phase voltage in the 5 minutes
     PRIMARY KEY (sn, ts)
 ) WITHOUT ROWID;
 
@@ -99,6 +104,53 @@ CREATE TABLE IF NOT EXISTS slave_history_days (
     PRIMARY KEY (sn, slave_sn, day)
 ) WITHOUT ROWID;
 
+-- Daily figures beyond energy (live.py): battery state, insulation, grid voltage, feed-in limit.
+CREATE TABLE IF NOT EXISTS daily_stats (
+    sn            TEXT NOT NULL,
+    day           TEXT NOT NULL,
+    soh           REAL,     -- battery state of health, 0..1
+    cycles        REAL,
+    capacity_ah   REAL,
+    charged_ah    REAL,     -- counters since installation
+    discharged_ah REAL,
+    bat_temp_min  REAL,
+    bat_temp_max  REAL,
+    calib_ts      INTEGER,  -- next battery calibration
+    riso_min      REAL,     -- lowest insulation resistance of the PV side, ohm
+    r_min         REAL,     -- the inverter's own limit for it
+    u_max         REAL,     -- highest phase voltage
+    u_high_s      INTEGER NOT NULL DEFAULT 0,  -- seconds with a phase at or above 253 V
+    limit_w       REAL,     -- feed-in limit
+    limit_s       INTEGER NOT NULL DEFAULT 0,  -- seconds of export at the limit
+    PRIMARY KEY (sn, day)
+) WITHOUT ROWID;
+
+-- Location and PV arrays of a system, for the forecast and the expected yield (plant.py).
+CREATE TABLE IF NOT EXISTS plant_setup (
+    sn         TEXT PRIMARY KEY REFERENCES inverters(sn) ON DELETE CASCADE,
+    lat        REAL NOT NULL,
+    lon        REAL NOT NULL,
+    arrays     TEXT NOT NULL,  -- [{"kwp": 6.2, "tilt": 30, "azimuth": 180}], azimuth 180 = south
+    loss       REAL NOT NULL,  -- system losses in percent
+    updated_at INTEGER NOT NULL
+);
+
+-- Expected PV power from the weather forecast, W, per hour from ts; later runs overwrite.
+CREATE TABLE IF NOT EXISTS forecast (
+    sn    TEXT    NOT NULL REFERENCES inverters(sn) ON DELETE CASCADE,
+    ts    INTEGER NOT NULL,
+    watts REAL    NOT NULL,
+    PRIMARY KEY (sn, ts)
+) WITHOUT ROWID;
+
+-- Long-term expected yield per month (PVGIS), kWh.
+CREATE TABLE IF NOT EXISTS pvgis (
+    sn    TEXT    NOT NULL REFERENCES inverters(sn) ON DELETE CASCADE,
+    month INTEGER NOT NULL,
+    kwh   REAL    NOT NULL,
+    PRIMARY KEY (sn, month)
+) WITHOUT ROWID;
+
 -- Instance settings edited by the admin, e.g. the legal pages.
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
@@ -126,6 +178,8 @@ CREATE TABLE IF NOT EXISTS notify_prefs (
     offline_min INTEGER NOT NULL DEFAULT 0,
     faults      INTEGER NOT NULL DEFAULT 0,
     soc_below   INTEGER NOT NULL DEFAULT 0,
+    warnings    INTEGER NOT NULL DEFAULT 0,  -- insulation and string warnings
+    reports     INTEGER NOT NULL DEFAULT 0,  -- monthly and yearly report
     ntfy_topic  TEXT    NOT NULL DEFAULT '',
     lang        TEXT    NOT NULL DEFAULT 'en'
 );
@@ -195,10 +249,17 @@ class Database:
         columns = {row["name"] for row in self.q("PRAGMA table_info(samples)")}
         if "pv_slave" not in columns:  # added for master/slave systems
             self.run("ALTER TABLE samples ADD COLUMN pv_slave REAL")
+        if "u_max" not in columns:
+            self.run("ALTER TABLE samples ADD COLUMN u_max REAL")
         user_columns = {row["name"] for row in self.q("PRAGMA table_info(users)")}
-        for column in ("api_enabled", "export_enabled", "notify_enabled", "economics_enabled"):  # added later
+        for column in ("api_enabled", "export_enabled", "notify_enabled", "economics_enabled", "forecast_enabled",
+                       "battery_enabled", "monitoring_enabled", "reports_enabled"):  # added later
             if column not in user_columns:
                 self.run(f"ALTER TABLE users ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0")
+        pref_columns = {row["name"] for row in self.q("PRAGMA table_info(notify_prefs)")}
+        for column in ("warnings", "reports"):
+            if column not in pref_columns:
+                self.run(f"ALTER TABLE notify_prefs ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0")
         # battery_serials was added later; seed it from the BMS serials known so far.
         self.run(
             "INSERT OR IGNORE INTO battery_serials (sn, serial) "

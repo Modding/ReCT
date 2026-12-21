@@ -13,6 +13,7 @@ from .ingest import Connection
 from .live import Hub
 from .economics import MarketPrices
 from .notify import Notifier
+from .plant import Weather
 from .web import make_app
 
 log = logging.getLogger("rect")
@@ -43,7 +44,8 @@ async def main() -> None:
     )
     notifier = Notifier(db, hub)
     market = MarketPrices(db)
-    runner = web.AppRunner(make_app(db, hub, notifier, market), access_log=None)
+    weather = Weather(db)
+    runner = web.AppRunner(make_app(db, hub, notifier, market, weather), access_log=None)
     await runner.setup()
     await web.TCPSite(runner, "0.0.0.0", config.WEB_PORT).start()
     log.info("ingest on :%d, web on :%d", config.INGEST_PORT, config.WEB_PORT)
@@ -55,14 +57,17 @@ async def main() -> None:
     ticker = asyncio.create_task(hub.run())
     notifications = asyncio.create_task(notifier.run())
     prices = asyncio.create_task(market.run())
+    forecasts = asyncio.create_task(weather.run())
     await stop.wait()
 
     hub.flush_all()  # keep the running 5-minute bucket
     ticker.cancel()
     notifications.cancel()
     prices.cancel()
+    forecasts.cancel()
     await notifier.close()
     await market.close()
+    await weather.close()
     ingest.close()
     await runner.cleanup()
     log.info("stopped")

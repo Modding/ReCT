@@ -365,3 +365,19 @@ pre.code { overflow-x: auto; white-space: pre; background: var(--bg); border: 1p
 .eco-modes { justify-content: center; margin: 0 0 12px; }
 .eco-modes .chip { cursor: pointer; padding: 6px 16px; font-size: 14px; color: inherit; }
 .chip.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+
+/* insights: forecast, battery, monitoring, report */
+.col.s-expected { fill: var(--pv); opacity: 0.35; }
+.col.s-bat { fill: var(--bat); }
+.swatch.s-expected { background: var(--pv); opacity: 0.35; }
+.ref-line { stroke: var(--warn); stroke-width: 1.2; stroke-dasharray: 4 3; }
+.swatch.s-ref { background: repeating-linear-gradient(90deg, var(--warn) 0 4px, transparent 4px 7px); }
+.array-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(90px, 1fr)); gap: 8px; }
+ul.plain { list-style: none; padding: 0; margin: 4px 0; }
+ul.plain li { padding: 4px 0; border-top: 1px solid var(--line); }
+.report .list { margin-top: 10px; }
+@media print {
+  .bar, .menu, .tabs, .disclaimer, .no-print, .toast { display: none !important; }
+  body { background: #fff; color: #000; }
+  .card { box-shadow: none; border: 0; }
+}

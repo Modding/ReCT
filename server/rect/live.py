@@ -37,6 +37,8 @@ log = logging.getLogger("rect.live")
 
 TICK_S = 10
 BUCKET_S = 300
+U_HIGH_V = 253.0  # 230 V + 10 %: above this inverters must reduce their power
+LIMIT_SHARE = 0.97  # export at 97 % of the feed-in limit counts as limited
 FRESH_S = 90  # older values are not used for power figures
 OFFLINE_S = 600  # the inverter reconnects every 5 minutes
 NOTIFY_DELAY_S = 1.0  # values arrive in bursts; send one update per burst
@@ -116,6 +118,31 @@ def negative_part(value: float | None) -> float | None:
     return None if value is None else max(-value, 0.0)
 
 
+STATS_LAST = {  # daily_stats column -> value; the latest value of the day is kept
+    "soh": "battery.soh",
+    "cycles": "battery.cycles",
+    "capacity_ah": "battery.ah_capacity",
+    "charged_ah": "battery.charged_amp_hours",
+    "discharged_ah": "battery.discharged_amp_hours",
+    "calib_ts": "power_mng.bat_next_calib_date",
+    "r_min": "iso_struct.r_min",
+    "limit_w": "buf_v_control.power_reduction_max_solar_grid",
+}
+STATS_FIELDS = (*STATS_LAST, "bat_temp_min", "bat_temp_max", "riso_min", "u_max", "u_high_s", "limit_s")
+
+
+def new_stats() -> dict:
+    return {**dict.fromkeys(STATS_FIELDS), "u_high_s": 0, "limit_s": 0}
+
+
+def _low(a: float | None, b: float | None) -> float | None:
+    return b if a is None else a if b is None else min(a, b)
+
+
+def _high(a: float | None, b: float | None) -> float | None:
+    return b if a is None else a if b is None else max(a, b)
+
+
 def day_bounds(day: date) -> tuple[int, int]:
     start = datetime.combine(day, dtime.min, tzinfo=config.TZ)
     end = datetime.combine(day + timedelta(days=1), dtime.min, tzinfo=config.TZ)
@@ -141,6 +168,8 @@ class Inverter:
         self.bucket: int | None = None
         self._sums = dict.fromkeys(SAMPLE_FIELDS, 0.0)
         self._counts = dict.fromkeys(SAMPLE_FIELDS, 0)
+        self._u_max: float | None = None
+        self._stats = new_stats()
 
     # -- incoming values --------------------------------------------------
 
@@ -310,6 +339,38 @@ class Inverter:
             if value is not None:
                 self._sums[key] += value
                 self._counts[key] += 1
+        self._track_stats(m)
+
+    def _track_stats(self, m: dict) -> None:
+        """Daily figures beyond energy; one call per tick."""
+        s = self._stats
+        volts = [v for v in (self.num(f"g_sync.u_l_rms[{i}]") for i in range(3)) if v is not None and v > 0]
+        if volts:
+            self._u_max = _high(self._u_max, max(volts))
+            s["u_max"] = _high(s["u_max"], max(volts))
+            if max(volts) >= U_HIGH_V:
+                s["u_high_s"] += TICK_S
+        for column, name in STATS_LAST.items():
+            if column in ("soh", "cycles", "capacity_ah", "charged_ah", "discharged_ah", "calib_ts") and not self.has_battery:
+                continue
+            value = self.num(name, fresh=False)
+            if value is not None and value > 0:
+                s[column] = value
+        if s["limit_w"] and m["grid"] is not None and -m["grid"] >= LIMIT_SHARE * s["limit_w"]:
+            s["limit_s"] += TICK_S
+        riso = self.num("iso_struct.Riso")
+        if riso is not None and riso > 0:
+            s["riso_min"] = _low(s["riso_min"], riso)
+        temp = self.num("battery.temperature") if self.has_battery else None
+        if temp is not None:
+            s["bat_temp_min"] = _low(s["bat_temp_min"], temp)
+            s["bat_temp_max"] = _high(s["bat_temp_max"], temp)
+
+    def take_stats(self) -> tuple[float | None, dict]:
+        """Highest voltage of the bucket and the daily figures since the last call."""
+        u_max, stats = self._u_max, self._stats
+        self._u_max, self._stats = None, new_stats()
+        return u_max, stats
 
     def take_bucket(self) -> tuple[int | None, dict]:
         bucket = self.bucket
@@ -386,16 +447,38 @@ class Hub:
 
     def flush(self, inv: Inverter) -> None:
         bucket, means = inv.take_bucket()
+        u_max, stats = inv.take_stats()
         if bucket is None:
             return
         columns = ", ".join(SAMPLE_FIELDS)
-        marks = ", ".join("?" * (len(SAMPLE_FIELDS) + 2))
+        marks = ", ".join("?" * (len(SAMPLE_FIELDS) + 3))
         self.db.run(
-            f"INSERT OR REPLACE INTO samples (sn, ts, {columns}) VALUES ({marks})",
-            inv.sn, bucket, *(means[f] for f in SAMPLE_FIELDS),
+            f"INSERT OR REPLACE INTO samples (sn, ts, {columns}, u_max) VALUES ({marks})",
+            inv.sn, bucket, *(means[f] for f in SAMPLE_FIELDS), u_max,
         )
         self.db.run("UPDATE inverters SET last_seen = ? WHERE sn = ?", int(inv.last_seen), inv.sn)
-        self.update_daily(inv.sn, datetime.fromtimestamp(bucket, config.TZ).date())
+        day = datetime.fromtimestamp(bucket, config.TZ).date()
+        self.update_daily(inv.sn, day)
+        self.update_stats(inv.sn, day, stats)
+
+    def update_stats(self, sn: str, day: date, stats: dict) -> None:
+        """Merges the figures of one bucket into the day's row: latest, lowest, highest or sum."""
+        merge = {
+            **{c: f"COALESCE(excluded.{c}, {c})" for c in STATS_LAST},
+            "bat_temp_min": "MIN(COALESCE(bat_temp_min, excluded.bat_temp_min), COALESCE(excluded.bat_temp_min, bat_temp_min))",
+            "riso_min": "MIN(COALESCE(riso_min, excluded.riso_min), COALESCE(excluded.riso_min, riso_min))",
+            "bat_temp_max": "MAX(COALESCE(bat_temp_max, excluded.bat_temp_max), COALESCE(excluded.bat_temp_max, bat_temp_max))",
+            "u_max": "MAX(COALESCE(u_max, excluded.u_max), COALESCE(excluded.u_max, u_max))",
+            "u_high_s": "u_high_s + excluded.u_high_s",
+            "limit_s": "limit_s + excluded.limit_s",
+        }
+        columns = ", ".join(STATS_FIELDS)
+        marks = ", ".join("?" * (len(STATS_FIELDS) + 2))
+        updates = ", ".join(f"{c} = {merge[c]}" for c in STATS_FIELDS)
+        self.db.run(
+            f"INSERT INTO daily_stats (sn, day, {columns}) VALUES ({marks}) ON CONFLICT(sn, day) DO UPDATE SET {updates}",
+            sn, day.isoformat(), *(stats[c] for c in STATS_FIELDS),
+        )
 
     def flush_all(self) -> None:
         for inv in self.inverters.values():
@@ -421,6 +504,7 @@ class Hub:
 
     def maintenance(self, now: float) -> None:
         self.db.run("DELETE FROM samples WHERE ts < ?", int(now - config.RETENTION_DAYS * 86400))
+        self.db.run("DELETE FROM forecast WHERE ts < ?", int(now - config.RETENTION_DAYS * 86400))
         self.db.run("DELETE FROM sessions WHERE expires_at < ?", int(now))
 
     # -- views for the API ------------------------------------------------

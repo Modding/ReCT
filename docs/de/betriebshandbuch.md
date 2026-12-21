@@ -286,6 +286,17 @@ Börsenpreisen holt ReCT alle 3 Stunden Day-Ahead-Preise von `api.awattar.de` /
 `api.awattar.at`, nur für verwendete Quellen, bis zu ein Jahr zurück. Nach außen geht nur die
 Preisanfrage, keine Daten einer Anlage.
 
+**Prognose & Soll-Ertrag, Batterie-Gesundheit, Überwachung, Berichte.** Je dieselben drei Modi.
+Für die Prognose holt ReCT stündlich die Einstrahlung von `api.open-meteo.com` und einmal pro
+Anlage den Soll-Ertrag von `re.jrc.ec.europa.eu` (PVGIS), nur für Anlagen mit Standort und nur,
+solange die Prognose nicht aus ist. Nach außen gehen nur der auf etwa 1 km gerundete Standort
+und die Ausrichtung der PV-Felder. Open-Meteo ist für nicht-kommerzielle Nutzung frei; wer ReCT
+kommerziell betreibt, braucht einen Tarif bei Open-Meteo und setzt in `.env`
+`OPEN_METEO_URL=https://customer-api.open-meteo.com/v1/forecast` und `OPEN_METEO_KEY`.
+Batterie, Isolation, Netzspannung und Einspeisegrenze sendet der Wechselrichter ohnehin; ReCT
+speichert davon einen Wert pro Tag (Tabelle `daily_stats`), ohne zusätzliche Abfragen am
+Wechselrichter.
+
 **Branding.** Ein Branding für die ganze Instanz: Name (Titel, Anmeldeseite, App-Name),
 Fußzeile, Akzentfarbe sowie Hintergrund-, Karten- und Textfarbe für hellen und dunklen Modus.
 ReCT lehnt schwer lesbare Farben ab (Kontrast nach WCAG). Aus dem Logo (PNG, JPEG oder WebP,

@@ -4,7 +4,7 @@ the admin enables one by one (column users.<feature>_enabled)."""
 from .db import Database
 
 MODES = ("off", "all", "selected")
-FEATURES = ("api", "export", "notify", "economics")
+FEATURES = ("api", "export", "notify", "economics", "forecast", "battery", "monitoring", "reports")
 
 
 def mode(db: Database, feature: str) -> str:

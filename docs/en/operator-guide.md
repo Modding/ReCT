@@ -276,6 +276,16 @@ fetches day-ahead prices from `api.awattar.de` / `api.awattar.at` every 3 hours,
 sources in use, up to one year back. Only the price request leaves the server, no data of a
 system.
 
+**Forecast & expected yield, battery health, monitoring, reports.** The same three modes each.
+For the forecast ReCT fetches the irradiance from `api.open-meteo.com` every hour and the
+expected yield from `re.jrc.ec.europa.eu` (PVGIS) once per system, only for systems with a
+location and only while the forecast is not off. Only the location rounded to about 1 km and
+the geometry of the PV arrays leave the server. Open-Meteo is free for non-commercial use;
+operators who run ReCT commercially need an Open-Meteo plan and set
+`OPEN_METEO_URL=https://customer-api.open-meteo.com/v1/forecast` and `OPEN_METEO_KEY` in `.env`.
+The inverter sends battery, insulation, grid voltage and feed-in limit anyway; ReCT keeps one
+value per day of them (table `daily_stats`), with no extra requests to the inverter.
+
 **Branding.** One branding for the whole instance: name (title, login page, app name), footer
 text, accent colour and the background, card and text colours for light and dark mode. ReCT
 refuses colours that are hard to read (WCAG contrast). The logo (PNG, JPEG or WebP, at least

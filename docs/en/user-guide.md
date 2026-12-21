@@ -25,7 +25,11 @@ All screenshots show a demo system with invented values.
 10. [Data export](#data-export)
 11. [Notifications](#notifications)
 12. [Economics](#economics)
-13. [Questions and problems](#questions-and-problems)
+13. [Forecast and expected yield](#forecast-and-expected-yield)
+14. [Battery health](#battery-health)
+15. [Monitoring](#monitoring)
+16. [Reports](#reports)
+17. [Questions and problems](#questions-and-problems)
 
 ## Sign in
 
@@ -290,7 +294,9 @@ optionally via [ntfy](https://ntfy.sh).
 2. **Notify me when …**
    - *the system sends no data for* 15 minutes to 6 hours; one more message when it is back,
    - *the inverter reports a new fault*; one more message when all faults are cleared,
-   - *the battery drops below* 5 to 30 %; the next message only after it was 5 % above again.
+   - *the battery drops below* 5 to 30 %; the next message only after it was 5 % above again,
+   - *warnings from the monitoring* (insulation, strings) and *monthly and yearly report*, if the
+     operator allows [monitoring](#monitoring) and [reports](#reports) for you.
 3. **ntfy topic (optional):** messages also go to this topic on the ntfy server the operator
    set. Install the ntfy app and subscribe to the same topic. Anyone who knows the topic can
    read along, so choose a long random name.
@@ -345,6 +351,80 @@ time;price
 Times without an offset are local time. Each price applies until the next line. A new upload
 replaces the prices in its time span. Without a price for a moment ReCT shows no amount
 rather than a wrong one.
+
+## Forecast and expected yield
+
+<img src="../images/en/forecast.png" width="300" alt="Forecast and expected yield">
+
+Under "Forecast & target" in the menu ReCT shows what the system should generate today and
+tomorrow, and what it should generate per month in a typical year. The menu item only appears
+if the operator allows it for your account.
+
+Enter the **location and PV arrays** once at the bottom of the page: latitude and longitude
+("Use my location" takes the position of the device) and one row per roof side with kWp, tilt
+and azimuth (180 = south, 90 = east, 270 = west). System losses: 14 % suits most systems.
+Everyone who sees the system sees and changes the same values.
+
+Only the location rounded to about 1 km and the geometry of the arrays go to
+[Open-Meteo](https://open-meteo.com) and [PVGIS](https://re.jrc.ec.europa.eu/pvg_tools/), no
+data of the system.
+
+- **PV forecast:** expected power per hour for today and tomorrow, with the actual generation
+  and your usual consumption of the last two weeks. ReCT fetches the forecast every hour.
+- **Good times for large consumers:** hours in which the forecast is at least 1 kW above your
+  usual consumption. Run the washing machine, the dishwasher or charge the car then.
+- **Accuracy:** how many percent of the forecast the system actually generated over the last
+  days. A value far below 100 % for a long time means the array data is wrong or there is
+  shade.
+- **Expected yield:** expected yield of a typical year per month from PVGIS (European
+  Commission), next to the actual yield. Single months vary with the weather; if the system is
+  clearly below for many months, check for shade, dirt or module problems.
+
+## Battery health
+
+<img src="../images/en/battery.png" width="300" alt="Battery health">
+
+Under "Battery health" in the menu ReCT shows how the battery at the master is doing, as its
+battery management reports it: state of health (SOH), cycles, capacity, temperature, next
+calibration and the energy discharged in total. Below are state of health and temperature per
+day and the cycles per month. The history starts with the update to this version and fills up
+day by day. After two months ReCT estimates by how many percentage points the state of health
+falls per year.
+
+## Monitoring
+
+<img src="../images/en/monitoring.png" width="300" alt="Monitoring">
+
+Under "Monitoring" in the menu are the last 90 days:
+
+- **Insulation resistance:** the lowest value per day between the PV modules and earth, with
+  the limit at which the inverter shuts down. Low values in the morning after rain are normal.
+  A value that falls over weeks points to moisture or a damaged cable, before the inverter
+  shuts down.
+- **PV strings:** yield of the two inputs of the master per day. Only shown when both inputs
+  are in use.
+- **Grid voltage and feed-in limit:** highest phase voltage per day, the time at 253 V or more
+  and the time at the feed-in limit. In both cases the inverter reduces its power. With the
+  forecast ReCT estimates how much energy was lost. This helps when talking to the grid
+  operator about voltage that is often too high.
+
+With "Warnings from the monitoring" under [Notifications](#notifications) ReCT reports once a
+day for the day before when the insulation resistance falls below half of its usual value (or
+below twice the limit), and when a string delivers less than 70 % of its usual share. ReCT
+compares with the 30 days before.
+
+## Reports
+
+<img src="../images/en/report.png" width="300" alt="Report">
+
+Under "Reports" in the menu is a report for a month or a year: generation, consumption, grid
+import, feed-in, self-sufficiency, self-consumption, comparison with the year before and the
+expected yield, best day, battery and grid. "Print / save as PDF" opens the print dialog of the
+browser; choose a printer or "Save as PDF" there.
+
+With "Monthly and yearly report" under [Notifications](#notifications) a short summary of the
+month before arrives on the first day of every month from 8:00, on 1 January also one of the
+year before.
 
 ## Questions and problems
 
