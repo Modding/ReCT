@@ -5,7 +5,9 @@ three months, and day totals reaching back much further. A log is read by
 sending a WRITE frame with a timestamp to the log's object id; the answer holds
 the entries up to that time (5-minute logs: back to the start of that UTC day,
 at most 287 entries; day logs: 288 days). Older entries need another request
-ending just before the oldest entry of the answer.
+ending just before the oldest entry of the answer. A request for a time before
+the oldest entry of a log gets no answer at all: the import takes that as the
+end of the log.
 These WRITE frames select what to read and change no setting. They are the only
 WRITE frames ReCT ever sends, and only to the ids in LOG_IDS (see log_request).
 
@@ -114,6 +116,16 @@ async def _read(read_log: ReadLog, object_id: int, ts: int) -> dict[int, float]:
     raise AssertionError("unreachable")
 
 
+async def _read_or_end(read_log: ReadLog, object_id: int, ts: int) -> dict[int, float]:
+    """Like _read, but no answer at all means the log ends before ts: the inverter
+    does not answer requests for times before its oldest entry. Should an answer be
+    lost after all, the day stays incomplete and the next import completes it."""
+    try:
+        return await _read(read_log, object_id, ts)
+    except asyncio.TimeoutError:
+        return {}
+
+
 def _bounded(value: float | None, limit: float) -> float | None:
     return value if value is not None and abs(value) <= limit else None
 
@@ -220,7 +232,7 @@ async def read_day(read_log: ReadLog, inv: Inverter, start: int, end: int) -> di
         entries: dict[int, float] = {}
         until = end
         for _ in range(MAX_PAGES):
-            page = await _read(read_log, LOG_IDS[name], until)
+            page = await _read_or_end(read_log, LOG_IDS[name], until)
             await asyncio.sleep(REQUEST_PAUSE_S)
             entries.update(page)
             if not page or min(page) <= start:
@@ -281,7 +293,7 @@ async def import_days(read_log: ReadLog, hub: Hub, inv: Inverter) -> int:
         log.info("history import for %s: reading %s", sn, name)
         ts = int(time.time())
         for _ in range(MAX_DAY_REQUESTS):
-            entries = await _read(read_log, LOG_IDS[name], ts)
+            entries = await _read_or_end(read_log, LOG_IDS[name], ts)
             await asyncio.sleep(REQUEST_PAUSE_S)
             if not entries:
                 break

@@ -746,14 +746,19 @@ async def main():
     seen = []
     dropped = []  # the first answer of one log is lost, like on the real inverter now and then
 
-    def log_answer(name: str, until: int) -> bytes:
+    def log_answer(name: str, until: int) -> bytes | None:
+        """None: no answer, like the real inverter for times before the oldest entry of a log."""
         kind, key = name.split(".")[1].split("_", 1)
         key = key[: -len("_log_ts")]
         if kind == "minutes":  # like the real inverter: back to the start of the UTC day, at most 287 entries
             day0 = until // 86400 * 86400
             points = [(t, minute_values[key]) for t in range(log_first, log_last + 1, 300) if day0 <= t <= until][-287:]
+            if until < log_first:
+                return None
         else:
             points = [(t, day_values[key]) for t in day_ends if t <= until][:288]
+            if not points:
+                return None
             if points and len(points) < 288:
                 points.append((946857599, 1.0))  # unset entry from the year 2000
         return struct.pack(">I", until) + b"".join(struct.pack(">If", t, v) for t, v in points)
@@ -778,8 +783,9 @@ async def main():
                             buf = buf[used:]
                             continue
                         # an answer to another client first, as the real inverter sends to all connections
-                        w.write(make_frame(Command.LONG_RESPONSE, fr.id, log_answer(name, until - 86400)))
-                        w.write(make_frame(Command.LONG_RESPONSE, fr.id, log_answer(name, until)))
+                        for answer in (log_answer(name, until - 86400), log_answer(name, until)):
+                            if answer is not None:
+                                w.write(make_frame(Command.LONG_RESPONSE, fr.id, answer))
                     fr = _RF()
                 buf = buf[used:]
 
@@ -807,7 +813,7 @@ async def main():
         check((await admin.post("/api/admin/inverters/0000X/history", json={})).status == 404, "import of unknown inverter refused")
         async with TestClient(TestServer(make_app(db, hub))) as anon:
             check((await anon.post(f"/api/admin/inverters/{sn9}/history", json={})).status in (401, 403), "import needs admin")
-    for _ in range(200):  # same connection: the inverter keeps it open while ReCT polls
+    for _ in range(400):  # same connection: the inverter keeps it open while ReCT polls
         await asyncio.sleep(0.1)
         if history.state(hub, sn9)["last_done"]:
             break
