@@ -10,6 +10,7 @@ connection until the serial number identifies the inverter.
 
 import asyncio
 import logging
+import time
 
 from rctclient.frame import ReceiveFrame, make_frame
 from rctclient.registry import REGISTRY
@@ -58,8 +59,17 @@ class Connection:
                 self.writer.write(history.log_request(object_id, ts))
                 await self.writer.drain()
                 return await asyncio.wait_for(future, history.REQUEST_TIMEOUT_S)
+            except asyncio.TimeoutError:
+                log.warning(
+                    "%s: no answer to %s within %d s",
+                    self.name(), REGISTRY.get_by_id(object_id).name, history.REQUEST_TIMEOUT_S,
+                )
+                raise
             finally:
                 self._log_waiter = None
+
+    def name(self) -> str:
+        return self.inverter.sn if self.inverter else self.peer
 
     async def poll(self) -> None:
         try:
@@ -85,6 +95,8 @@ class Connection:
     async def _serve(self) -> None:
         frame = ReceiveFrame()
         poller = None
+        started = time.monotonic()
+        reason = "closed by the inverter"
         try:
             while True:
                 timeout = IDLE_TIMEOUT_S if self.valid_frames else FIRST_FRAME_TIMEOUT_S
@@ -108,14 +120,21 @@ class Connection:
                         elif not used:
                             break
                     buf = buf[used:]
-        except (asyncio.TimeoutError, ConnectionError, OSError):
-            pass
+        except asyncio.TimeoutError:
+            reason = "no data received"
+        except (ConnectionError, OSError) as exc:
+            reason = type(exc).__name__
         finally:
             if poller:
                 poller.cancel()
             if self.importer:
                 self.importer.cancel()
             self.writer.close()
+            if self.inverter:
+                log.info(
+                    "%s: connection ended after %d s, %d frames (%s)",
+                    self.name(), time.monotonic() - started, self.valid_frames, reason,
+                )
 
     def on_frame(self, frame: ReceiveFrame) -> None:
         if self.inverter:

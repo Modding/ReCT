@@ -133,15 +133,19 @@ async def run(read_log: ReadLog, hub: Hub, inv: Inverter) -> None:
     if sn in running or not requested(hub, sn):
         return
     running[sn] = False
+    log.info("history import for %s: starts in %d s", sn, START_DELAY_S)
     try:
         await asyncio.sleep(START_DELAY_S)
         running[sn] = True
-        await import_samples(read_log, hub, inv)
-        await import_days(read_log, hub, inv)
+        samples = await import_samples(read_log, hub, inv)
+        days = await import_days(read_log, hub, inv)
         hub.db.run("UPDATE history_import SET requested = 0, last_done = ? WHERE sn = ?", int(time.time()), sn)
-        log.info("history import for %s complete", sn)
-    except (asyncio.TimeoutError, ConnectionError, OSError):
-        log.info("history import for %s interrupted; continues at the next connection", sn)
+        log.info("history import for %s complete: %d 5-minute values, %d days", sn, samples, days)
+    except (asyncio.TimeoutError, ConnectionError, OSError) as exc:
+        log.info("history import for %s interrupted (%s); continues at the next connection", sn, type(exc).__name__)
+    except asyncio.CancelledError:
+        log.info("history import for %s stopped: the connection ended; continues at the next connection", sn)
+        raise
     finally:
         running.pop(sn, None)
 
@@ -161,8 +165,10 @@ async def import_samples(read_log: ReadLog, hub: Hub, inv: Inverter) -> int:
                 count = store_samples(hub, inv, logs, start, end)
                 added += count
                 db.run("UPDATE history_import SET samples = samples + ? WHERE sn = ?", count, sn)
+                log.info("history import for %s: %s, %d 5-minute values", sn, day, count)
             else:
                 empty += 1
+                log.info("history import for %s: %s, no entries in the log", sn, day)
         day -= timedelta(days=1)
     return added
 
@@ -229,6 +235,7 @@ async def import_days(read_log: ReadLog, hub: Hub, inv: Inverter) -> int:
     db, sn = hub.db, inv.sn
     totals: dict[date, dict[str, float]] = {}
     for key, name in DAY_LOGS.items():
+        log.info("history import for %s: reading %s", sn, name)
         ts = int(time.time())
         for _ in range(MAX_DAY_REQUESTS):
             entries = await read_log(LOG_IDS[name], ts)
