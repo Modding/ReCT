@@ -1077,8 +1077,9 @@ async function renderNotify() {
         <label>${t("notify.offline")}<select name="offline_min">${options(res.offline_choices, p.offline_min, (n) => t("notify.minutes", { n }))}</select></label>
         <label class="check"><input name="faults" type="checkbox"${p.faults ? " checked" : ""}> ${t("notify.faults")}</label>
         <label>${t("notify.soc")}<select name="soc_below">${options(res.soc_choices, p.soc_below, (n) => t("notify.percent", { n }))}</select></label>
-        ${state.me.monitoring ? `<label class="check"><input name="warnings" type="checkbox"${p.warnings ? " checked" : ""}> ${t("notify.warnings")}</label>` : ""}
-        ${state.me.reports ? `<label class="check"><input name="reports" type="checkbox"${p.reports ? " checked" : ""}> ${t("notify.reports")}</label>` : ""}
+        ${Object.entries(res.switches)
+          .map(([k, allowed]) => `<label class="check${allowed ? "" : " muted"}"><input name="${k}" type="checkbox"${p[k] && allowed ? " checked" : ""}${allowed ? "" : " disabled"}> ${t(`notify.${k}`)}${allowed ? "" : ` <small>(${t("notify.not_enabled")})</small>`}</label>`)
+          .join("")}
         ${res.ntfy_server
           ? `<label>${t("notify.ntfy_topic")}<input name="ntfy_topic" value="${esc(p.ntfy_topic)}" maxlength="64" pattern="[A-Za-z0-9_\-]{1,64}" autocomplete="off" placeholder="${esc(t("notify.ntfy_placeholder"))}"></label>
              <p class="muted hint">${t("notify.ntfy_hint", { server: esc(res.ntfy_server) })}</p>`
@@ -1862,8 +1863,7 @@ const forms = {
         offline_min: Number(data.offline_min),
         faults: form.elements.faults.checked,
         soc_below: Number(data.soc_below),
-        warnings: form.elements.warnings ? form.elements.warnings.checked : false,
-        reports: form.elements.reports ? form.elements.reports.checked : false,
+        ...Object.fromEntries(["warn_iso", "warn_string", "report_month", "report_year"].map((k) => [k, Boolean(form.elements[k] && form.elements[k].checked)])),
         ntfy_topic: data.ntfy_topic || "",
         lang: state.lang,
       },

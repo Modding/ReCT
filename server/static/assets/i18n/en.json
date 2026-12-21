@@ -350,8 +350,6 @@
     "soc_title": "{name}: battery low",
     "soc_body": "Battery at {soc} %.",
     "no_worker": "The app's service worker is not running. Reload the page; private windows do not support notifications.",
-    "warnings": "Warnings from the monitoring (insulation, strings)",
-    "reports": "Monthly and yearly report",
     "iso_title": "{name}: insulation resistance low",
     "iso_body": "Lowest insulation resistance yesterday: {riso} kΩ (usually {usual} kΩ). Moisture or a damaged cable on the PV side? Have it checked if this persists.",
     "string_title": "{name}: one string delivers less",
@@ -359,7 +357,12 @@
     "report_title": "{name}: report {period}",
     "report_body": "Generation {generation} kWh, consumption {consumption} kWh, self-sufficiency {autarky} %.",
     "report_previous": "Generation compared to a year before: {change} %.",
-    "report_expected": "{share} % of the expected yield."
+    "report_expected": "{share} % of the expected yield.",
+    "warn_iso": "the insulation resistance is low",
+    "warn_string": "one PV string delivers clearly less",
+    "report_month": "monthly report (on the 1st of each month)",
+    "report_year": "yearly report (on 1 January)",
+    "not_enabled": "not enabled for your account"
   },
   "economics": {
     "prev": "Previous",

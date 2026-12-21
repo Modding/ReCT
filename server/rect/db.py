@@ -178,8 +178,10 @@ CREATE TABLE IF NOT EXISTS notify_prefs (
     offline_min INTEGER NOT NULL DEFAULT 0,
     faults      INTEGER NOT NULL DEFAULT 0,
     soc_below   INTEGER NOT NULL DEFAULT 0,
-    warnings    INTEGER NOT NULL DEFAULT 0,  -- insulation and string warnings
-    reports     INTEGER NOT NULL DEFAULT 0,  -- monthly and yearly report
+    warn_iso     INTEGER NOT NULL DEFAULT 0,  -- insulation resistance low
+    warn_string  INTEGER NOT NULL DEFAULT 0,  -- one PV string delivers less
+    report_month INTEGER NOT NULL DEFAULT 0,  -- monthly report
+    report_year  INTEGER NOT NULL DEFAULT 0,  -- yearly report
     ntfy_topic  TEXT    NOT NULL DEFAULT '',
     lang        TEXT    NOT NULL DEFAULT 'en'
 );
@@ -257,7 +259,7 @@ class Database:
             if column not in user_columns:
                 self.run(f"ALTER TABLE users ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0")
         pref_columns = {row["name"] for row in self.q("PRAGMA table_info(notify_prefs)")}
-        for column in ("warnings", "reports"):
+        for column in ("warn_iso", "warn_string", "report_month", "report_year"):
             if column not in pref_columns:
                 self.run(f"ALTER TABLE notify_prefs ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0")
         # battery_serials was added later; seed it from the BMS serials known so far.

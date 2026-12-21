@@ -350,8 +350,6 @@
     "soc_title": "{name}: Batterie fast leer",
     "soc_body": "Batterie bei {soc} %.",
     "no_worker": "Der Service Worker der App läuft nicht. Lade die Seite neu; private Fenster unterstützen keine Benachrichtigungen.",
-    "warnings": "Warnungen der Überwachung (Isolation, Strings)",
-    "reports": "Monats- und Jahresbericht",
     "iso_title": "{name}: Isolationswiderstand niedrig",
     "iso_body": "Niedrigster Isolationswiderstand gestern: {riso} kΩ (sonst {usual} kΩ). Feuchtigkeit oder beschädigtes Kabel auf der PV-Seite? Bleibt das so, prüfen lassen.",
     "string_title": "{name}: ein String liefert weniger",
@@ -359,7 +357,12 @@
     "report_title": "{name}: Bericht {period}",
     "report_body": "Erzeugung {generation} kWh, Verbrauch {consumption} kWh, Autarkie {autarky} %.",
     "report_previous": "Erzeugung im Vergleich zum Vorjahr: {change} %.",
-    "report_expected": "{share} % des erwarteten Ertrags."
+    "report_expected": "{share} % des erwarteten Ertrags.",
+    "warn_iso": "der Isolationswiderstand niedrig ist",
+    "warn_string": "ein PV-String deutlich weniger liefert",
+    "report_month": "Monatsbericht (am 1. jedes Monats)",
+    "report_year": "Jahresbericht (am 1. Januar)",
+    "not_enabled": "für dein Konto nicht freigeschaltet"
   },
   "economics": {
     "prev": "Zurück",

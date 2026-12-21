@@ -303,8 +303,13 @@ an, auf Wunsch zusätzlich über [ntfy](https://ntfy.sh).
      behoben sind,
    - *die Batterie fällt unter* 5 bis 30 %; die nächste Nachricht erst, wenn sie zwischendurch
      wieder 5 % darüber lag,
-   - *Warnungen der Überwachung* (Isolation, Strings) und *Monats- und Jahresbericht*, wenn der
-     Betreiber [Überwachung](#überwachung) und [Berichte](#berichte) für dich freigibt.
+   - *der Isolationswiderstand niedrig ist* und *ein PV-String deutlich weniger liefert*
+     (siehe [Überwachung](#überwachung)),
+   - *Monatsbericht* und *Jahresbericht* (siehe [Berichte](#berichte)).
+
+   Jede Benachrichtigung schaltest du einzeln ein und aus. Warnungen und Berichte lassen sich nur
+   einschalten, wenn der Betreiber Überwachung bzw. Berichte für dein Konto freigibt; sonst ist
+   der Schalter ausgegraut.
 3. **ntfy-Topic (optional):** Nachrichten gehen zusätzlich an dieses Topic auf dem ntfy-Server,
    den der Betreiber eingestellt hat. Installiere die ntfy-App und abonniere dasselbe Topic.
    Wer das Topic kennt, kann mitlesen. Wähle deshalb einen langen, zufälligen Namen.
@@ -419,10 +424,10 @@ Unter „Überwachung“ im Menü stehen die letzten 90 Tage:
   Prognose schätzt ReCT, wie viel Energie dabei verloren ging. Das hilft im Gespräch mit dem
   Netzbetreiber, wenn die Spannung oft zu hoch ist.
 
-Mit „Warnungen der Überwachung“ unter [Benachrichtigungen](#benachrichtigungen) meldet ReCT
-einmal am Tag für den Vortag, wenn der Isolationswiderstand unter die Hälfte seines üblichen
-Werts fällt (oder unter das Doppelte der Grenze) und wenn ein String weniger als 70 % seines
-üblichen Anteils liefert. ReCT vergleicht dafür mit den 30 Tagen davor.
+Unter [Benachrichtigungen](#benachrichtigungen) lassen sich zwei Warnungen einzeln einschalten.
+ReCT prüft einmal am Tag den Vortag und meldet, wenn der Isolationswiderstand unter die Hälfte
+seines üblichen Werts fällt (oder unter das Doppelte der Grenze) und wenn ein String weniger als
+70 % seines üblichen Anteils liefert. ReCT vergleicht dafür mit den 30 Tagen davor.
 
 ## Berichte
 
@@ -433,9 +438,9 @@ Netzbezug, Einspeisung, Autarkie, Eigenverbrauch, Vergleich mit dem Vorjahr und 
 bester Tag, Batterie und Netz. „Drucken / als PDF speichern“ öffnet den Druckdialog des
 Browsers; dort wählst du einen Drucker oder „Als PDF speichern“.
 
-Mit „Monats- und Jahresbericht“ unter [Benachrichtigungen](#benachrichtigungen) kommt am ersten
-Tag jedes Monats ab 8 Uhr eine kurze Zusammenfassung des Vormonats, am 1. Januar zusätzlich die
-des Vorjahrs.
+Unter [Benachrichtigungen](#benachrichtigungen) schaltest du Monats- und Jahresbericht einzeln
+ein: Am ersten Tag jedes Monats kommt ab 8 Uhr eine kurze Zusammenfassung des Vormonats, am
+1. Januar die des Vorjahrs.
 
 ## Fragen und Probleme
 

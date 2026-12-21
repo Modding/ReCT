@@ -295,8 +295,13 @@ optionally via [ntfy](https://ntfy.sh).
    - *the system sends no data for* 15 minutes to 6 hours; one more message when it is back,
    - *the inverter reports a new fault*; one more message when all faults are cleared,
    - *the battery drops below* 5 to 30 %; the next message only after it was 5 % above again,
-   - *warnings from the monitoring* (insulation, strings) and *monthly and yearly report*, if the
-     operator allows [monitoring](#monitoring) and [reports](#reports) for you.
+   - *the insulation resistance is low* and *one PV string delivers clearly less* (see
+     [Monitoring](#monitoring)),
+   - *monthly report* and *yearly report* (see [Reports](#reports)).
+
+   You switch every notification on and off on its own. Warnings and reports can only be
+   switched on if the operator allows monitoring or reports for your account; otherwise the
+   switch is greyed out.
 3. **ntfy topic (optional):** messages also go to this topic on the ntfy server the operator
    set. Install the ntfy app and subscribe to the same topic. Anyone who knows the topic can
    read along, so choose a long random name.
@@ -408,9 +413,10 @@ Under "Monitoring" in the menu are the last 90 days:
   forecast ReCT estimates how much energy was lost. This helps when talking to the grid
   operator about voltage that is often too high.
 
-With "Warnings from the monitoring" under [Notifications](#notifications) ReCT reports once a
-day for the day before when the insulation resistance falls below half of its usual value (or
-below twice the limit), and when a string delivers less than 70 % of its usual share. ReCT
+Under [Notifications](#notifications) two warnings can be switched on one by one. ReCT checks
+the day before once a day and reports when the insulation resistance falls below half of its
+usual value (or below twice the limit), and when a string delivers less than 70 % of its usual
+share. ReCT
 compares with the 30 days before.
 
 ## Reports
@@ -422,9 +428,9 @@ import, feed-in, self-sufficiency, self-consumption, comparison with the year be
 expected yield, best day, battery and grid. "Print / save as PDF" opens the print dialog of the
 browser; choose a printer or "Save as PDF" there.
 
-With "Monthly and yearly report" under [Notifications](#notifications) a short summary of the
-month before arrives on the first day of every month from 8:00, on 1 January also one of the
-year before.
+Under [Notifications](#notifications) you switch on the monthly and the yearly report one by
+one: a short summary of the month before arrives on the first day of every month from 8:00, the
+one of the year before on 1 January.
 
 ## Questions and problems
 

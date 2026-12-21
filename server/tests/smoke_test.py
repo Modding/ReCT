@@ -1073,12 +1073,16 @@ async def main():
         r = await admin.delete(f"{b5}/plant")
         check(r.status == 200 and (await (await admin.get(f"{b5}/plant")).json())["setup"] is None, "plant setup deleted")
         await admin.post(f"{b5}/plant", json=setup)
-        r = await admin.post("/api/notify", json={"offline_min": 0, "faults": False, "soc_below": 0, "warnings": True,
-                                                  "reports": True, "ntfy_topic": "", "lang": "de"})
-        check(r.status == 200 and notify_mod2.prefs(db, 1)["warnings"] and notify_mod2.prefs(db, 1)["reports"], "warning and report prefs stored")
-        r = await admin.post("/api/notify", json={"offline_min": 0, "faults": False, "soc_below": 0, "warnings": "yes",
-                                                  "reports": True, "ntfy_topic": "", "lang": "de"})
-        check(r.status == 400, "warning pref must be a bool")
+        all_on = dict.fromkeys(notify_mod2.SWITCHES, True)
+        r = await admin.post("/api/notify", json={"offline_min": 0, "faults": False, "soc_below": 0, **all_on,
+                                                  "ntfy_topic": "", "lang": "de"})
+        p_all = notify_mod2.prefs(db, 1)
+        check(r.status == 200 and all(p_all[k] for k in notify_mod2.SWITCHES), "warning and report switches stored")
+        n_res = await (await admin.get("/api/notify")).json()
+        check(n_res["switches"] == all_on, f"switches offered {n_res['switches']}")
+        r = await admin.post("/api/notify", json={"offline_min": 0, "faults": False, "soc_below": 0, **all_on,
+                                                  "warn_iso": "yes", "ntfy_topic": "", "lang": "de"})
+        check(r.status == 400, "switch must be a bool")
 
     # notifications: warnings once per condition, reports once per period
     sent2 = []
@@ -1097,6 +1101,12 @@ async def main():
     sent2.clear()
     await n2.check_warnings(1, p2, inv5, day_after + 60)
     check(sent2 == [], "warnings sent once")
+    db.run("DELETE FROM notify_state WHERE sn = ?", inv5.sn)
+    await n2.check_warnings(1, {**p2, "warn_iso": False}, inv5, day_after)
+    check([tag for _, _, tag in sent2] == [f"{inv5.sn}:string"], f"insulation warning switched off {sent2}")
+    sent2.clear()
+    await n2.check_reports(1, {**p2, "report_month": False}, inv5, datetime(2025, 12, 1, 9, tzinfo=config.TZ).timestamp())
+    check(sent2 == [], "monthly report switched off")
     first = datetime(2025, 12, 1, 9, tzinfo=config.TZ).timestamp()
     await n2.check_reports(1, p2, inv5, first - 7200)
     check(sent2 == [], "no report before 8:00")

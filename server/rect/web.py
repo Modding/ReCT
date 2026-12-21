@@ -669,6 +669,7 @@ async def get_notify(request: web.Request) -> web.Response:
             "ntfy_server": notify.ntfy_server(db),
             "offline_choices": notify.OFFLINE_CHOICES,
             "soc_choices": notify.SOC_CHOICES,
+            "switches": {k: access.allowed(db, f, user) for k, f in notify.SWITCHES.items()},
         }
     )
 
@@ -684,11 +685,11 @@ async def set_notify(request: web.Request) -> web.Response:
         raise ApiError(400, "ntfy_topic_invalid")
     if not re.fullmatch(r"[a-z]{2}", lang):
         lang = "en"
-    warnings, reports = data.get("warnings", False), data.get("reports", False)
-    if not isinstance(warnings, bool) or not isinstance(reports, bool):
+    switches = {k: data.get(k, False) for k in notify.SWITCHES}
+    if not all(isinstance(v, bool) for v in switches.values()):
         raise ApiError(400, "invalid_request")
-    values = {"offline_min": offline_min, "faults": data["faults"], "soc_below": soc_below, "warnings": warnings,
-              "reports": reports, "ntfy_topic": topic, "lang": lang}
+    values = {"offline_min": offline_min, "faults": data["faults"], "soc_below": soc_below, **switches,
+              "ntfy_topic": topic, "lang": lang}
     notify.save_prefs(request.app[DB], user["id"], values)
     return web.json_response({"ok": True})
 

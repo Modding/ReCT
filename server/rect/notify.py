@@ -42,6 +42,8 @@ OFFLINE_CHOICES = (0, 15, 30, 60, 120, 360)  # minutes, 0 = off
 SOC_CHOICES = (0, 5, 10, 15, 20, 30)  # percent, 0 = off
 SOC_HYSTERESIS = 5  # the battery warning ends at threshold + 5 %
 REPORT_HOUR = 8  # reports go out on the first day of a month from 8:00 local time
+# Switches beyond the three basic rules, each with the feature it needs.
+SWITCHES = {"warn_iso": "monitoring", "warn_string": "monitoring", "report_month": "reports", "report_year": "reports"}
 TOPIC_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 # Push services of the browsers. Subscriptions pointing anywhere else are refused,
 # so nobody can make the server send requests into other networks.
@@ -138,24 +140,23 @@ def vapid_public(db: Database) -> str:
 
 def prefs(db: Database, user_id: int) -> dict:
     row = db.one(
-        "SELECT offline_min, faults, soc_below, warnings, reports, ntfy_topic, lang FROM notify_prefs WHERE user_id = ?",
+        f"SELECT offline_min, faults, soc_below, {', '.join(SWITCHES)}, ntfy_topic, lang FROM notify_prefs WHERE user_id = ?",
         user_id,
     )
     if row is None:
-        return {"offline_min": 0, "faults": False, "soc_below": 0, "warnings": False, "reports": False,
-                "ntfy_topic": "", "lang": "en"}
-    return {**dict(row), "faults": bool(row["faults"]), "warnings": bool(row["warnings"]), "reports": bool(row["reports"])}
+        return {"offline_min": 0, "faults": False, "soc_below": 0, **dict.fromkeys(SWITCHES, False), "ntfy_topic": "", "lang": "en"}
+    return {**dict(row), "faults": bool(row["faults"]), **{k: bool(row[k]) for k in SWITCHES}}
 
 
 def save_prefs(db: Database, user_id: int, values: dict) -> None:
     db.run(
-        """INSERT INTO notify_prefs (user_id, offline_min, faults, soc_below, warnings, reports, ntfy_topic, lang)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        f"""INSERT INTO notify_prefs (user_id, offline_min, faults, soc_below, {', '.join(SWITCHES)}, ntfy_topic, lang)
+           VALUES (?, ?, ?, ?, {', '.join('?' * len(SWITCHES))}, ?, ?)
            ON CONFLICT(user_id) DO UPDATE SET offline_min = excluded.offline_min, faults = excluded.faults,
-             soc_below = excluded.soc_below, warnings = excluded.warnings, reports = excluded.reports,
+             soc_below = excluded.soc_below, {', '.join(f'{k} = excluded.{k}' for k in SWITCHES)},
              ntfy_topic = excluded.ntfy_topic, lang = excluded.lang""",
-        user_id, values["offline_min"], int(values["faults"]), values["soc_below"], int(values.get("warnings", False)),
-        int(values.get("reports", False)), values["ntfy_topic"], values["lang"],
+        user_id, values["offline_min"], int(values["faults"]), values["soc_below"],
+        *(int(values.get(k, False)) for k in SWITCHES), values["ntfy_topic"], values["lang"],
     )
 
 
@@ -246,17 +247,17 @@ class Notifier:
             if not access.allowed(self.db, "notify", user):
                 continue
             p = prefs(self.db, user["id"])
-            p["warnings"] = p["warnings"] and access.allowed(self.db, "monitoring", user)
-            p["reports"] = p["reports"] and access.allowed(self.db, "reports", user)
-            if not (p["offline_min"] or p["faults"] or p["soc_below"] or p["warnings"] or p["reports"]):
+            for switch, feature in SWITCHES.items():
+                p[switch] = p[switch] and access.allowed(self.db, feature, user)
+            if not (p["offline_min"] or p["faults"] or p["soc_below"] or any(p[k] for k in SWITCHES)):
                 continue
             for row in self.db.q("SELECT sn FROM user_inverters WHERE user_id = ?", user["id"]):
                 inv = self.hub.get(row["sn"])
                 if inv is not None:
                     await self.check_inverter(user["id"], p, inv, now)
-                    if p["warnings"]:
+                    if p["warn_iso"] or p["warn_string"]:
                         await self.check_warnings(user["id"], p, inv, now)
-                    if p["reports"]:
+                    if p["report_month"] or p["report_year"]:
                         await self.check_reports(user["id"], p, inv, now)
 
     def _warnings(self, sn: str, day: date) -> dict:
@@ -275,7 +276,7 @@ class Notifier:
 
     async def check_warnings(self, user_id: int, p: dict, inv, now: float) -> None:
         yesterday = datetime.fromtimestamp(now, config.TZ).date() - timedelta(days=1)
-        found = self._warnings(inv.sn, yesterday)
+        found = {k: w for k, w in self._warnings(inv.sn, yesterday).items() if p[f"warn_{k}"]}
         state = {r["kind"] for r in self.db.q("SELECT kind FROM notify_state WHERE user_id = ? AND sn = ?", user_id, inv.sn)}
         lang, name = p["lang"], inv.name or inv.sn
         for kind, warning in found.items():
@@ -299,7 +300,7 @@ class Notifier:
         if local.day != 1 or local.hour < REPORT_HOUR:
             return
         last = local.date() - timedelta(days=1)
-        periods = [last.strftime("%Y-%m")] + ([str(last.year)] if local.month == 1 else [])
+        periods = ([last.strftime("%Y-%m")] if p["report_month"] else []) + ([str(last.year)] if local.month == 1 and p["report_year"] else [])
         lang, name = p["lang"], inv.name or inv.sn
         for period in periods:
             kind = f"report:{period}"
