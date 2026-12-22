@@ -235,11 +235,19 @@ solange der Wechselrichter verbunden ist. Antwortet der Wechselrichter nicht meh
 ReCT es nach 5 Minuten und nach einem Neuverbinden erneut, bis der Import fertig ist. Unter
 jeder Anlage steht, was ergänzt wurde.
 
-ReCT füllt nur ganze vergangene Tage ohne jede Daten, etwa aus der Zeit vor ReCT. Ein Tag,
-den ReCT aufgezeichnet hat, auch nur teilweise, bleibt genau so; seine Lücken füllt ReCT
-nicht. Den laufenden Tag importiert ReCT nie. Als importiert gelten Tage, die ein früherer
+Der Import füllt nur ganze vergangene Tage ohne jede Daten, etwa aus der Zeit vor ReCT. Ein
+Tag, den ReCT aufgezeichnet hat, auch nur teilweise, bleibt für den Import genau so. Den
+laufenden Tag importiert ReCT nie. Als importiert gelten Tage, die ein früherer
 Import geschrieben hat, und alle Tage vor der ersten Verbindung des Wechselrichters zu ReCT.
 Dort ergänzt ein neuer Import fehlende Werte.
+
+**Lücken füllen.** Fehlen in den letzten 7 Tagen 5-Minuten-Werte, etwa weil der Server oder
+die Verbindung weg war (Update, Neustart, Internet-Ausfall), holt ReCT sie von selbst aus dem
+5-Minuten-Log, sobald der Wechselrichter wieder verbunden ist. Dafür braucht es keinen Admin.
+ReCT prüft höchstens alle 10 Minuten, ergänzt nur fehlende Werte und lässt aufgezeichnete
+unverändert; auch der laufende Tag wird gefüllt, bis auf die zwei jüngsten 5-Minuten-Werte.
+Was das Log nicht hat (z. B. der Wechselrichter war aus), fragt ReCT bis zum nächsten Neustart
+nicht erneut an. Bei Master/Slave-Anlagen fehlen in gefüllten Lücken PV und Batterie der Slaves.
 
 - Ein Log wird mit einem WRITE-Befehl gelesen, der nur einen Zeitstempel trägt, gesendet an
   eine der `logger.*_log_ts`-IDs. Das wählt aus, was gelesen wird, und ändert keine

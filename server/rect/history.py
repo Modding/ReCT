@@ -21,6 +21,13 @@ slaves' PV and battery; mixing it into recorded days would make them worse.
 House consumption stays complete, because the master's S0 value covers the
 slaves' AC power.
 
+Gaps are a different case: 5-minute values missing in the last GAP_DAYS days since the
+inverter was registered, because the server or the connection was down. ReCT fills
+them on its own from the 5-minute logs as soon as the inverter is connected again
+(fill_gaps), without an admin request. Only missing values are added, recorded ones
+stay. In a master/slave system the filled values lack the slaves' PV and battery,
+like imported ones; that is still better than a hole in the day.
+
 Log timestamps are UTC: a 5-minute entry at T is the mean power over
 (T - 300, T]; a day entry at 23:59:59 holds that UTC day.
 """
@@ -70,6 +77,8 @@ RETRY_AFTER_S = 300  # after an interrupted import
 REQUEST_PAUSE_S = 0.3  # keep the load on the inverter low
 MAX_PAGES = 4  # requests per 5-minute log and day; a day spans two UTC days
 EMPTY_DAYS_STOP = 2  # the 5-minute log ends after this many days without entries
+GAP_DAYS = 7  # gaps in recorded data are filled this far back
+GAP_CHECK_S = 600  # at most this often per inverter
 MAX_DAY_REQUESTS = 40  # per day log, 288 days each
 MIN_TS = int(datetime(2015, 1, 1, tzinfo=timezone.utc).timestamp())  # unset entries carry the year 2000
 MAX_W = 100_000
@@ -77,6 +86,8 @@ MAX_WH = 2_000_000
 
 running: dict[str, bool] = {}  # serial number -> import past its start delay
 retry_at: dict[str, float] = {}  # serial number -> monotonic time of the next try after an interruption
+next_gap_check: dict[str, float] = {}  # serial number -> monotonic time
+tried: dict[str, set[int]] = {}  # serial number -> buckets already asked for; the log may not have them
 
 ReadLog = Callable[[int, int], Awaitable[dict[int, float]]]
 
@@ -245,10 +256,13 @@ async def read_day(read_log: ReadLog, inv: Inverter, start: int, end: int) -> di
     return logs
 
 
-def store_samples(hub: Hub, inv: Inverter, logs: dict[str, dict[int, float]], start: int, end: int) -> int:
-    """Writes one day in one transaction and marks it as imported; existing values stay."""
+def store_samples(hub: Hub, inv: Inverter, logs: dict[str, dict[int, float]], start: int, end: int,
+                  mark: bool = True) -> int:
+    """Writes the values in one transaction; existing values stay. mark: the local day of start
+    counts as imported (not for filled gaps: such a day stays a recorded one)."""
     db, sn = hub.db, inv.sn
     added = 0
+    days: set[date] = set()
     db.run("BEGIN")
     try:
         for ts in sorted(logs["pv1"]):
@@ -274,16 +288,76 @@ def store_samples(hub: Hub, inv: Inverter, logs: dict[str, dict[int, float]], st
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 sn, bucket, *row,
             )
-            added += cur.rowcount
-        day = datetime.fromtimestamp(start, config.TZ).date()
-        db.run("INSERT OR IGNORE INTO history_days (sn, day) VALUES (?, ?)", sn, day.isoformat())
+            if cur.rowcount:
+                added += 1
+                days.add(datetime.fromtimestamp(bucket, config.TZ).date())
+        if mark:
+            day = datetime.fromtimestamp(start, config.TZ).date()
+            db.run("INSERT OR IGNORE INTO history_days (sn, day) VALUES (?, ?)", sn, day.isoformat())
         db.run("COMMIT")
     except BaseException:
         db.run("ROLLBACK")
         raise
-    if added:
+    for day in sorted(days):
         hub.update_daily(sn, day)
     return added
+
+
+def missing_buckets(hub: Hub, inv: Inverter, now: float | None = None) -> list[int]:
+    """5-minute buckets without a value since the inverter was registered, at most GAP_DAYS back,
+    leaving out those asked for already. The running and the previous bucket may still be open."""
+    row = hub.db.one("SELECT first_seen FROM inverters WHERE sn = ?", inv.sn)
+    if row is None:
+        return []
+    now = time.time() if now is None else now
+    start = max(int(row["first_seen"]), int(now - GAP_DAYS * 86400))
+    start = -(-start // BUCKET_S) * BUCKET_S  # first whole bucket
+    end = (int(now) // BUCKET_S - 1) * BUCKET_S
+    have = {r["ts"] for r in hub.db.q("SELECT ts FROM samples WHERE sn = ? AND ts >= ? AND ts < ?", inv.sn, start, end)}
+    done = tried[inv.sn] = {b for b in tried.get(inv.sn, set()) if b >= start}
+    return [b for b in range(start, end, BUCKET_S) if b not in have and b not in done]
+
+
+def gaps_due(hub: Hub, inv: Inverter) -> bool:
+    """Whether a registered inverter has gaps to fill; checks at most every GAP_CHECK_S."""
+    if not inv.registered or inv.sn in running or time.monotonic() < next_gap_check.get(inv.sn, 0):
+        return False
+    next_gap_check[inv.sn] = time.monotonic() + GAP_CHECK_S
+    return bool(missing_buckets(hub, inv))
+
+
+def _runs(buckets: list[int]) -> list[tuple[int, int]]:
+    """Consecutive buckets as (first, last), split where the log answers split: at UTC midnight."""
+    out: list[tuple[int, int]] = []
+    for b in buckets:
+        if out and b == out[-1][1] + BUCKET_S and (b + BUCKET_S - 1) // 86400 == (out[-1][1] + BUCKET_S - 1) // 86400:
+            out[-1] = (out[-1][0], b)
+        else:
+            out.append((b, b))
+    return out
+
+
+async def fill_gaps(read_log: ReadLog, hub: Hub, inv: Inverter) -> int:
+    """Fills missing 5-minute values of the last GAP_DAYS days from the inverter's log."""
+    sn = inv.sn
+    try:
+        await asyncio.sleep(START_DELAY_S)
+        added = 0
+        for first, last in _runs(missing_buckets(hub, inv)):
+            # an entry at T is the mean of (T - 300, T], so it belongs to bucket T - 300
+            logs = await read_day(read_log, inv, first, last + BUCKET_S)
+            tried.setdefault(sn, set()).update(range(first, last + BUCKET_S, BUCKET_S))
+            if logs.get("pv1"):
+                added += store_samples(hub, inv, logs, first, last + BUCKET_S, mark=False)
+        if added:
+            log.info("%s: %d missing 5-minute values filled from the inverter's log", sn, added)
+        return added
+    except (asyncio.TimeoutError, ConnectionError, OSError) as exc:
+        log.info("%s: filling gaps interrupted (%s); tries again later", sn, type(exc).__name__)
+        return 0
+    except asyncio.CancelledError:
+        next_gap_check.pop(sn, None)  # the connection ended: the next one checks right away
+        raise
 
 
 async def import_days(read_log: ReadLog, hub: Hub, inv: Inverter) -> int:

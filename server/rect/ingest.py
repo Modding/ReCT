@@ -105,9 +105,15 @@ class Connection:
         return self.inverter.sn if self.inverter else self.peer
 
     def start_import(self) -> None:
-        """Starts the history import when an admin asked for it, also on a long-open connection."""
-        if self.inverter and (self.importer is None or self.importer.done()) and history.requested(self.hub, self.inverter.sn):
-            self.importer = asyncio.create_task(history.run(self.read_log, self.hub, self.inverter))
+        """Starts the history import when an admin asked for it, also on a long-open connection,
+        and otherwise fills gaps of the last days (e.g. after the server was down)."""
+        inv = self.inverter
+        if inv is None or (self.importer is not None and not self.importer.done()):
+            return
+        if history.requested(self.hub, inv.sn):
+            self.importer = asyncio.create_task(history.run(self.read_log, self.hub, inv))
+        elif history.gaps_due(self.hub, inv):
+            self.importer = asyncio.create_task(history.fill_gaps(self.read_log, self.hub, inv))
 
     async def poll(self) -> None:
         try:

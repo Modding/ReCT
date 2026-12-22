@@ -231,10 +231,18 @@ one to three months and day totals much further back. Only an admin starts the i
 connected. If the inverter stops answering, ReCT tries again after 5 minutes, and after a
 reconnect, until the import is complete. Below each system you see what was added.
 
-ReCT fills only whole past days without any data, for example before ReCT existed. A day ReCT
-recorded, even in part, stays exactly as it is; ReCT does not fill its gaps. The running day is
-never imported. Days an earlier import wrote count as imported, and so does every day before
+The import fills only whole past days without any data, for example before ReCT existed. A day
+ReCT recorded, even in part, stays exactly as it is for the import. The running day is never
+imported. Days an earlier import wrote count as imported, and so does every day before
 the inverter first connected to ReCT: a new import completes missing values there.
+
+**Filling gaps.** If 5-minute values of the last 7 days are missing, for example because the
+server or the connection was down (update, restart, internet outage), ReCT fetches them from
+the 5-minute log on its own as soon as the inverter is connected again. No admin is needed.
+ReCT checks at most every 10 minutes, adds only missing values and leaves recorded ones as they
+are; the running day is filled too, except for the two latest 5-minute values. What the log
+does not have (e.g. the inverter was off) ReCT does not ask for again until the next restart.
+In master/slave systems filled gaps lack the PV and battery of the slaves.
 
 - A log is read by a WRITE frame that carries only a timestamp, sent to one of the
   `logger.*_log_ts` ids. That selects what to read and changes no setting. ReCT sends WRITE

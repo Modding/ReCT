@@ -940,6 +940,7 @@ async def main():
     history.REQUEST_PAUSE_S = 0
     history.REQUEST_TIMEOUT_S = 0.3
     ingest.POLL_INTERVAL_S = 0.2
+    real_gaps_due, history.gaps_due = history.gaps_due, lambda hub, inv: False  # tested on its own below
     try:
         history.log_request(REGISTRY.get_by_name("wifi.server_ip").object_id, 0)
         check(False, "log requests only to log ids")
@@ -1074,6 +1075,37 @@ async def main():
     before = len(seen)
     await history.run(lambda oid, ts: asyncio.sleep(0, {}), hub, hub.get(sn9))
     check(len(seen) == before and not history.state(hub, sn9)["requested"], "no further run without a new request")
+    responder.cancel()
+    w9.close()
+
+    # gaps: missing 5-minute values of recorded days are filled on their own when the inverter connects
+    history.gaps_due = real_gaps_due
+    check(not real_gaps_due(hub, live.Inverter(hub, "0000A000000098")), "no gap filling for unregistered inverters")
+    d1_pv = db.one("SELECT pv_wh FROM daily WHERE sn = ? AND day = ?", sn9, d1.isoformat())["pv_wh"]
+    seen.clear()
+    w9, responder = await connect_fake()
+    full_d1 = (d1_end - d1_start) // 300
+    for _ in range(300):
+        await asyncio.sleep(0.1)
+        if not history.missing_buckets(hub, hub.get(sn9)):
+            break
+    check(count(d1_start, d1_end) == full_d1, f"gaps of a recorded day filled ({count(d1_start, d1_end)} of {full_d1})")
+    check(db.one("SELECT pv1 FROM samples WHERE sn = ? AND ts = ?", sn9, d1_start + 3600)["pv1"] == 111.0,
+          "recorded value kept when filling gaps")
+    check(not db.one("SELECT 1 FROM history_days WHERE sn = ? AND day = ?", sn9, d1.isoformat()),
+          "a filled day stays a recorded day")
+    check(db.one("SELECT pv_wh FROM daily WHERE sn = ? AND day = ?", sn9, d1.isoformat())["pv_wh"] > d1_pv + 1000,
+          "day total includes the filled values")
+    today_start = live.day_bounds(today)[0]
+    check(count(today_start, t_now // 300 * 300 - 300) == (t_now // 300 * 300 - 300 - today_start) // 300,
+          "gaps of today filled up to the open buckets")
+    writes = [i for c, i in seen if c == Command.WRITE]
+    check(writes and all(i in history.ALLOWED_IDS for i in writes), "gap filling sends only log requests")
+    check(history.missing_buckets(hub, hub.get(sn9)) == [], "nothing left to fill")
+    history.next_gap_check.pop(sn9, None)
+    before = len(seen)
+    await asyncio.sleep(1)
+    check(len([1 for c, _ in seen[before:] if c == Command.WRITE]) == 0, "filled or tried gaps not asked for again")
     responder.cancel()
     w9.close()
 
