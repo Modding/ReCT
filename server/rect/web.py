@@ -1282,6 +1282,30 @@ async def admin_set_ntfy(request: web.Request) -> web.Response:
     return web.json_response({"ok": True, "url": url})
 
 
+OPEN_METEO_KEY_RE = re.compile(r"[A-Za-z0-9_-]{8,128}")
+
+
+def open_meteo_state(db) -> dict:
+    """Never the key itself: only whether one is set and where."""
+    source = "env" if config.OPEN_METEO_KEY else ("admin" if db.setting(plant.KEY_SETTING) else "")
+    return {"key_set": bool(source), "source": source}
+
+
+async def admin_get_open_meteo(request: web.Request) -> web.Response:
+    require_admin(request)
+    return web.json_response(open_meteo_state(request.app[DB]))
+
+
+async def admin_set_open_meteo(request: web.Request) -> web.Response:
+    require_admin(request)
+    key = text(await read_json(request), "key").strip()
+    if key and not OPEN_METEO_KEY_RE.fullmatch(key):
+        raise ApiError(400, "open_meteo_key_invalid")
+    db = request.app[DB]
+    db.set_setting(plant.KEY_SETTING, key)  # empty removes it
+    return web.json_response({"ok": True, **open_meteo_state(db)})
+
+
 async def admin_get_brand(request: web.Request) -> web.Response:
     require_admin(request)
     s = brand.settings(request.app[DB])
@@ -1508,6 +1532,8 @@ def make_app(
     r.add_delete("/api/admin/brand/logo", admin_delete_brand_logo)
     r.add_get("/api/admin/ntfy", admin_get_ntfy)
     r.add_post("/api/admin/ntfy", admin_set_ntfy)
+    r.add_get("/api/admin/open-meteo", admin_get_open_meteo)
+    r.add_post("/api/admin/open-meteo", admin_set_open_meteo)
     for feature in access.FEATURES:
         r.add_get(f"/api/admin/{feature}", admin_get_mode(feature))
         r.add_post(f"/api/admin/{feature}", admin_set_mode(feature))

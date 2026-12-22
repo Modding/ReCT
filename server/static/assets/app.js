@@ -1627,12 +1627,13 @@ async function refreshKeysCount() {
 
 async function renderAdmin() {
   content().innerHTML = `<section class="card muted center">${t("common.loading")}</section>`;
-  const [users, inverters, pairRequests, legal, ntfy, brandSettings, ...featureSettings] = await Promise.all([
+  const [users, inverters, pairRequests, legal, ntfy, openMeteo, brandSettings, ...featureSettings] = await Promise.all([
     api("/api/admin/users"),
     api("/api/admin/inverters"),
     api("/api/admin/pair-requests"),
     api("/api/admin/legal"),
     api("/api/admin/ntfy"),
+    api("/api/admin/open-meteo"),
     api("/api/admin/brand"),
     ...FEATURES.map((f) => api(`/api/admin/${f}`)),
   ]);
@@ -1662,6 +1663,15 @@ async function renderAdmin() {
       <label>${t("admin.ntfy_url")}<input name="url" type="url" value="${esc(ntfy.url)}" placeholder="https://ntfy.sh"></label>
       <p class="muted hint">${t("admin.ntfy_help")}</p>
       <button class="btn" type="submit">${t("admin.ntfy_save")}</button>
+    </form>`;
+  const weatherForm = `
+    <form data-form="admin-open-meteo" class="sub-form">
+      <label>${t("admin.open_meteo_key")}<input name="key" type="password" autocomplete="off" ${openMeteo.source === "env" ? "disabled" : ""}
+        placeholder="${openMeteo.key_set ? t("admin.open_meteo_key_set") : t("admin.open_meteo_key_none")}"></label>
+      <p class="muted hint">${openMeteo.source === "env" ? t("admin.open_meteo_env") : t("admin.open_meteo_help")}
+        <a href="https://open-meteo.com/en/pricing" target="_blank" rel="noopener noreferrer">open-meteo.com</a></p>
+      ${openMeteo.source === "env" ? "" : `<button class="btn" type="submit">${t("admin.open_meteo_save")}</button>
+        ${openMeteo.key_set ? `<button class="btn" type="button" data-action="open-meteo-clear">${t("admin.open_meteo_clear")}</button>` : ""}`}
     </form>`;
   if (state.view !== "admin") return;
   const label = (sn) => {
@@ -1756,7 +1766,7 @@ async function renderAdmin() {
     ${accessCard("export")}
     ${accessCard("notify", ntfyForm)}
     ${accessCard("economics")}
-    ${accessCard("forecast")}
+    ${accessCard("forecast", weatherForm)}
     ${accessCard("battery")}
     ${accessCard("monitoring")}
     ${accessCard("reports")}
@@ -1943,6 +1953,12 @@ const forms = {
     toast(t("brand.saved"));
     setTimeout(() => location.reload(), 800); // new title, colours and icons
   },
+  async "admin-open-meteo"(data) {
+    if (!data.key.trim()) return;
+    await api("/api/admin/open-meteo", { method: "POST", body: { key: data.key } });
+    toast(t("admin.open_meteo_saved"));
+    renderAdmin();
+  },
   async "admin-ntfy"(data) {
     await api("/api/admin/ntfy", { method: "POST", body: { url: data.url } });
     toast(t("admin.ntfy_saved"));
@@ -2075,6 +2091,11 @@ const actions = {
     const chars = "abcdefghijkmnopqrstuvwxyz23456789";
     const bytes = crypto.getRandomValues(new Uint8Array(20));
     el.form.elements.ntfy_topic.value = "rect-" + Array.from(bytes, (b) => chars[b % chars.length]).join("");
+  },
+  async "open-meteo-clear"() {
+    await api("/api/admin/open-meteo", { method: "POST", body: { key: "" } });
+    toast(t("admin.open_meteo_cleared"));
+    renderAdmin();
   },
   async "pair-cancel"(el) {
     await api(`/api/pair/${encodeURIComponent(el.dataset.sn)}`, { method: "DELETE" });

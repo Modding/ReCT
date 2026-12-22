@@ -27,6 +27,19 @@ PAST_DAYS = 2  # recent hours are overwritten with the later, better runs
 FORECAST_DAYS = 3
 COORD_DIGITS = 2  # about 1 km
 DEFAULT_LOSS = 14.0  # percent, the PVGIS default
+FREE_URL = "https://api.open-meteo.com/v1/forecast"
+CUSTOMER_URL = "https://customer-api.open-meteo.com/v1/forecast"  # the paid plans, with an API key
+KEY_SETTING = "forecast.open_meteo_key"
+
+
+def open_meteo(db: Database) -> tuple[str, str]:
+    """URL and API key for Open-Meteo. A key in .env wins over one set in the administration;
+    with a key the paid endpoint is used unless .env names another URL."""
+    key = config.OPEN_METEO_KEY or db.setting(KEY_SETTING)
+    url = config.OPEN_METEO_URL or FREE_URL
+    if key and url == FREE_URL:
+        url = CUSTOMER_URL
+    return url, key
 
 
 class InvalidSetup(ValueError):
@@ -134,9 +147,10 @@ class Weather:
                 "timezone": "GMT",
                 "timeformat": "unixtime",
             }
-            if config.OPEN_METEO_KEY:
-                params["apikey"] = config.OPEN_METEO_KEY
-            hourly = (await self._get(config.OPEN_METEO_URL, params)).get("hourly") or {}
+            url, key = open_meteo(self.db)
+            if key:
+                params["apikey"] = key
+            hourly = (await self._get(url, params)).get("hourly") or {}
             # Radiation is the mean of the hour before the time stamp.
             for ts, gti in zip(hourly.get("time") or [], hourly.get("global_tilted_irradiance") or []):
                 if isinstance(ts, int) and isinstance(gti, (int, float)) and 0 <= gti < 2000:

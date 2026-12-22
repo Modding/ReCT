@@ -314,9 +314,11 @@ Preisanfrage, keine Daten einer Anlage.
 Für die Prognose holt ReCT stündlich die Einstrahlung von `api.open-meteo.com` und einmal pro
 Anlage den Soll-Ertrag von `re.jrc.ec.europa.eu` (PVGIS), nur für Anlagen mit Standort und nur,
 solange die Prognose nicht aus ist. Nach außen gehen nur der auf etwa 1 km gerundete Standort
-und die Ausrichtung der PV-Felder. Open-Meteo ist für nicht-kommerzielle Nutzung frei; wer ReCT
-kommerziell betreibt, braucht einen Tarif bei Open-Meteo und setzt in `.env`
-`OPEN_METEO_URL=https://customer-api.open-meteo.com/v1/forecast` und `OPEN_METEO_KEY`.
+und die Ausrichtung der PV-Felder. Open-Meteo ist für nicht-kommerzielle Nutzung frei, ohne
+Key. Nur wer ReCT kommerziell betreibt, braucht einen Tarif
+([open-meteo.com/en/pricing](https://open-meteo.com/en/pricing)) und trägt den Key in der
+Verwaltung unter „Prognose & Soll-Ertrag“ ein oder als `OPEN_METEO_KEY` in `.env` (hat Vorrang).
+Mit Key nutzt ReCT von selbst `customer-api.open-meteo.com`; der Key wird nie wieder angezeigt.
 Batterie, Isolation, Netzspannung und Einspeisegrenze sendet der Wechselrichter ohnehin; ReCT
 speichert davon einen Wert pro Tag (Tabelle `daily_stats`), ohne zusätzliche Abfragen am
 Wechselrichter.

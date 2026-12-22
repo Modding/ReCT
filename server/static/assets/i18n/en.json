@@ -309,7 +309,16 @@
     "pair_owned": "Already seen by: {names}",
     "first_seen": "first seen: {ago}",
     "unregistered": "not registered",
-    "unregistered_help": "Connected, but not assigned to an account yet. ReCT stores its data only from the assignment on; the history import fetches older data."
+    "unregistered_help": "Connected, but not assigned to an account yet. ReCT stores its data only from the assignment on; the history import fetches older data.",
+    "open_meteo_key": "Open-Meteo API key",
+    "open_meteo_help": "Only needed for commercial use: for private, non-commercial instances Open-Meteo is free without a key, leave it empty then. With a key ReCT uses the paid access. The key is never shown again. Plans:",
+    "open_meteo_env": "The key is set in .env and applies; it cannot be changed here. Plans:",
+    "open_meteo_key_set": "Key stored – enter a new one to replace it",
+    "open_meteo_key_none": "no key (non-commercial use)",
+    "open_meteo_save": "Save key",
+    "open_meteo_saved": "Open-Meteo key saved",
+    "open_meteo_clear": "Remove key",
+    "open_meteo_cleared": "Open-Meteo key removed"
   },
   "legal": {
     "title": "Legal notice and privacy policy",
@@ -544,7 +553,8 @@
     "busy": "The server is busy. Please try again in a moment.",
     "request_too_large": "The request is too large.",
     "too_many_tariffs": "Too many tariffs for this system. Delete old entries.",
-    "too_many_prices": "Too many uploaded prices for this system. Delete the price file and upload a shorter period."
+    "too_many_prices": "Too many uploaded prices for this system. Delete the price file and upload a shorter period.",
+    "open_meteo_key_invalid": "Invalid key: 8–128 characters, only letters, digits, - and _."
   },
   "forecast": {
     "title": "PV forecast",

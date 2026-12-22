@@ -309,7 +309,16 @@
     "pair_owned": "Sehen schon: {names}",
     "first_seen": "zuerst gesehen: {ago}",
     "unregistered": "nicht angelegt",
-    "unregistered_help": "Verbunden, aber noch keinem Konto zugewiesen. ReCT speichert ihre Daten erst ab der Zuweisung; ältere holt der Historie-Import."
+    "unregistered_help": "Verbunden, aber noch keinem Konto zugewiesen. ReCT speichert ihre Daten erst ab der Zuweisung; ältere holt der Historie-Import.",
+    "open_meteo_key": "Open-Meteo API-Key",
+    "open_meteo_help": "Nur bei kommerzieller Nutzung nötig: Für private, nicht-kommerzielle Instanzen ist Open-Meteo ohne Key frei, dann leer lassen. Mit Key nutzt ReCT den kostenpflichtigen Zugang. Der Key wird nie wieder angezeigt. Tarife:",
+    "open_meteo_env": "Der Key ist in der .env gesetzt und gilt; hier lässt er sich nicht ändern. Tarife:",
+    "open_meteo_key_set": "Key gespeichert – neuen eingeben zum Ersetzen",
+    "open_meteo_key_none": "kein Key (nicht-kommerzielle Nutzung)",
+    "open_meteo_save": "Key speichern",
+    "open_meteo_saved": "Open-Meteo-Key gespeichert",
+    "open_meteo_clear": "Key entfernen",
+    "open_meteo_cleared": "Open-Meteo-Key entfernt"
   },
   "legal": {
     "title": "Impressum und Datenschutz",
@@ -544,7 +553,8 @@
     "busy": "Der Server ist gerade ausgelastet. Bitte gleich noch einmal versuchen.",
     "request_too_large": "Die Anfrage ist zu groß.",
     "too_many_tariffs": "Zu viele Tarife für diese Anlage. Lösche alte Einträge.",
-    "too_many_prices": "Zu viele hochgeladene Preise für diese Anlage. Lösche die Preisdatei und lade einen kürzeren Zeitraum hoch."
+    "too_many_prices": "Zu viele hochgeladene Preise für diese Anlage. Lösche die Preisdatei und lade einen kürzeren Zeitraum hoch.",
+    "open_meteo_key_invalid": "Ungültiger Key: 8–128 Zeichen, nur Buchstaben, Ziffern, - und _."
   },
   "forecast": {
     "title": "PV-Prognose",

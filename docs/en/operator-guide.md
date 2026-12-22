@@ -305,9 +305,11 @@ system.
 For the forecast ReCT fetches the irradiance from `api.open-meteo.com` every hour and the
 expected yield from `re.jrc.ec.europa.eu` (PVGIS) once per system, only for systems with a
 location and only while the forecast is not off. Only the location rounded to about 1 km and
-the geometry of the PV arrays leave the server. Open-Meteo is free for non-commercial use;
-operators who run ReCT commercially need an Open-Meteo plan and set
-`OPEN_METEO_URL=https://customer-api.open-meteo.com/v1/forecast` and `OPEN_METEO_KEY` in `.env`.
+the geometry of the PV arrays leave the server. Open-Meteo is free for non-commercial use,
+without a key. Only operators who run ReCT commercially need a plan
+([open-meteo.com/en/pricing](https://open-meteo.com/en/pricing)) and enter the key in the
+administration under "Forecast & expected yield" or as `OPEN_METEO_KEY` in `.env` (wins). With
+a key ReCT uses `customer-api.open-meteo.com` by itself; the key is never shown again.
 The inverter sends battery, insulation, grid voltage and feed-in limit anyway; ReCT keeps one
 value per day of them (table `daily_stats`), with no extra requests to the inverter.
 

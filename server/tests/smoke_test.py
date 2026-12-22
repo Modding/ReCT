@@ -19,7 +19,7 @@ from rctclient.registry import REGISTRY  # noqa: E402
 from rctclient.types import Command  # noqa: E402
 from rctclient.utils import encode_value  # noqa: E402
 
-from rect import apikeys, config, live  # noqa: E402
+from rect import apikeys, config, live, plant  # noqa: E402
 from rect.__main__ import bootstrap_admin  # noqa: E402
 from rect.db import Database  # noqa: E402
 from rect.ingest import Connection  # noqa: E402
@@ -717,6 +717,23 @@ async def main():
         check(r.status == 400 and (await r.json())["error"] == "push_endpoint_invalid", "foreign push endpoint rejected")
         r = await admin.post("/api/notify/subscribe", json={"endpoint": "https://fcm.googleapis.com/fcm/send/t1", "keys": keys})
         check(r.status == 200 and (await r.json())["devices"] == 1, "push subscription stored")
+        # Open-Meteo key: set in the administration, never shown again, switches to the paid endpoint
+        om = await (await admin.get("/api/admin/open-meteo")).json()
+        check(om == {"key_set": False, "source": ""} and plant.open_meteo(db) == (plant.FREE_URL, ""), f"no Open-Meteo key {om}")
+        r = await admin.post("/api/admin/open-meteo", json={"key": "bad key!"})
+        check(r.status == 400, "invalid Open-Meteo key rejected")
+        r = await admin.post("/api/admin/open-meteo", json={"key": "TestKey_0123456789"})
+        body = await r.text()
+        check(r.status == 200 and "TestKey" not in body and "TestKey" not in await (await admin.get("/api/admin/open-meteo")).text()
+              and plant.open_meteo(db) == (plant.CUSTOMER_URL, "TestKey_0123456789"), "Open-Meteo key stored, not shown")
+        saved_key, config.OPEN_METEO_KEY = config.OPEN_METEO_KEY, "EnvKey_0123456789"
+        try:
+            om = await (await admin.get("/api/admin/open-meteo")).json()
+            check(om["source"] == "env" and plant.open_meteo(db)[1] == "EnvKey_0123456789", ".env key wins")
+        finally:
+            config.OPEN_METEO_KEY = saved_key
+        r = await admin.post("/api/admin/open-meteo", json={"key": ""})
+        check(r.status == 200 and plant.open_meteo(db) == (plant.FREE_URL, ""), "Open-Meteo key removed")
         r = await admin.post("/api/admin/ntfy", json={"url": "http://ntfy.example.org"})
         check(r.status == 400, "ntfy server without https rejected")
         r = await admin.post("/api/admin/ntfy", json={"url": "https://ntfy.example.org/"})

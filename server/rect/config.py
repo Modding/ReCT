@@ -29,6 +29,6 @@ CLIENT_IP_HEADER = os.environ.get("CLIENT_IP_HEADER", "").strip()
 PUSH_CONTACT = os.environ.get("PUSH_CONTACT", "").strip()
 # Weather services of the forecast feature (plant.py). Open-Meteo is free for non-commercial use;
 # commercial operators set their customer URL and key: https://customer-api.open-meteo.com/v1/forecast
-OPEN_METEO_URL = os.environ.get("OPEN_METEO_URL", "https://api.open-meteo.com/v1/forecast").strip()
+OPEN_METEO_URL = os.environ.get("OPEN_METEO_URL", "").strip()  # empty: chosen by plant.open_meteo
 OPEN_METEO_KEY = os.environ.get("OPEN_METEO_KEY", "").strip()
 PVGIS_URL = os.environ.get("PVGIS_URL", "https://re.jrc.ec.europa.eu/api/v5_3/PVcalc").strip()
