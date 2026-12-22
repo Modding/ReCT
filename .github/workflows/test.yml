@@ -21,7 +21,10 @@ jobs:
       - name: Known vulnerabilities in dependencies
         run: |
           pip install pip-audit
-          pip-audit -r server/requirements.txt
+          # GHSA-rr9w-vmjp-9cg9 (Pillow ImageMath divide by -1 on a crafted TIFF): ReCT uses no
+          # ImageMath and opens only PNG, JPEG and WebP (brand.LOGO_FORMATS). No fixed release yet;
+          # remove this line once Pillow has one.
+          pip-audit -r server/requirements.txt --ignore-vuln GHSA-rr9w-vmjp-9cg9
       - name: Server test
         run: python -B server/tests/smoke_test.py
       - name: Redirect tool test
