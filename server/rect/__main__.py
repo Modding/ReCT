@@ -4,9 +4,11 @@ import asyncio
 import faulthandler
 import logging
 import os
+import shutil
 import signal
 import threading
 import time
+from pathlib import Path
 
 from aiohttp import web
 
@@ -22,6 +24,21 @@ from .web import make_app
 log = logging.getLogger("rect")
 
 STALL_EXIT_S = 300  # the hub ticks every 10 s
+
+
+def adopt_old_data(old: Path, new: Path) -> bool:
+    """Copies the data of the former Docker volume once; it stays unchanged there. The old server
+    has ended by now, so the files are at rest. The database comes last and under a temporary
+    name: an interrupted copy is started again."""
+    if (new / "rect.db").exists() or not (old / "rect.db").is_file():
+        return False
+    log.info("copying the data of the old Docker volume")
+    shutil.copytree(old, new, dirs_exist_ok=True, ignore=shutil.ignore_patterns("rect.db", "rect.db-shm"))
+    tmp = new / "rect.db.copy"
+    shutil.copy2(old / "rect.db", tmp)
+    tmp.replace(new / "rect.db")
+    log.info("data copied; the old volume is no longer needed")
+    return True
 
 
 def bootstrap_admin(db: Database) -> None:
@@ -50,6 +67,7 @@ def watchdog(hub: Hub, limit: float = STALL_EXIT_S, interval: float = 10.0, leav
 async def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     config.DATA_DIR.mkdir(parents=True, exist_ok=True)
+    adopt_old_data(config.OLD_DATA_DIR, config.DATA_DIR)
     db = Database(config.DATA_DIR / "rect.db")
     bootstrap_admin(db)
     hub = Hub(db)

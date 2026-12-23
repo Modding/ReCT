@@ -374,16 +374,23 @@ unten auf jeder Seite zeigt, was läuft.
 
 ## Backup und Wiederherstellung
 
-Alle Daten stehen in der SQLite-Datei `/data/rect.db` im Docker-Volume `rect-data`.
+Alle Daten liegen im Ordner `data` neben der `docker-compose.yml` (im Container: `/data`): die
+Datenbank `rect.db`, die Backups in `backup` und das Logo in `brand`. Der Ordner gehört dem
+Benutzer, unter dem ReCT läuft (10001); zum Lesen auf dem Host brauchst du `sudo`. Git
+ignoriert ihn.
+
+**Umstieg von einer älteren Version** mit dem Docker-Volume `rect-data`: Der erste Start nach
+dem Update kopiert dessen Daten nach `data`. Das Volume bleibt als Sicherheit unverändert
+liegen und wird danach nicht mehr benutzt.
 
 **Automatisches Backup.** Einmal am Tag ab 2 Uhr schreibt ReCT im laufenden Betrieb eine
-vollständige, geprüfte Kopie der Datenbank nach `/data/backup/rect-JJJJ-MM-TT.db` und behält
-die neuesten drei (`BACKUP_KEEP`). Die Kopien liegen im selben Volume wie die Datenbank: Sie
+vollständige, geprüfte Kopie der Datenbank nach `data/backup/rect-JJJJ-MM-TT.db` und behält
+die neuesten drei (`BACKUP_KEEP`). Die Kopien liegen auf derselben Platte wie die Datenbank: Sie
 helfen bei einer kaputten Datenbank oder einem misslungenen Update, nicht bei einer
 defekten Festplatte. Kopiere sie deshalb regelmäßig auf einen anderen Rechner:
 
 ```sh
-docker compose cp rect:/data/backup ./rect-backup
+sudo rsync -a data/backup/ user@anderer-host:rect-backup/
 ```
 
 **Sofort sichern**, z. B. vor einem Update (ersetzt das Backup von heute):
@@ -392,15 +399,15 @@ docker compose cp rect:/data/backup ./rect-backup
 docker compose exec rect python -m rect.backup
 ```
 
-Das Logo aus dem [Branding](#verwaltung) liegt nicht in der Datenbank, sondern in `/data/brand`.
+Das Logo aus dem [Branding](#verwaltung) liegt nicht in der Datenbank, sondern in `data/brand`.
 
-**Wiederherstellen** aus einer kopierten Datei:
+**Wiederherstellen:**
 
 ```sh
 docker compose stop rect
-docker compose run --rm --no-deps -v "$PWD/rect-backup/rect-2026-01-01.db:/restore.db:ro" rect \
-  sh -c 'rm -f /data/rect.db-wal /data/rect.db-shm && cp /restore.db /data/rect.db'
-docker compose start rect
+sudo rm -f data/rect.db-wal data/rect.db-shm
+sudo cp data/backup/rect-2026-01-01.db data/rect.db
+docker compose up -d
 ```
 
 Die alten Journal-Dateien (`-wal`, `-shm`) müssen mit der alten Datenbank weg, sonst wendet

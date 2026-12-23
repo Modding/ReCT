@@ -10,6 +10,7 @@ def _bool(name: str, default: bool) -> bool:
 
 
 DATA_DIR = Path(os.environ.get("DATA_DIR", "/data"))
+OLD_DATA_DIR = Path("/old-data")  # the Docker volume used before ./data (docker-compose.yml)
 INGEST_PORT = 8899
 WEB_PORT = 8021
 

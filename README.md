@@ -45,7 +45,7 @@ Little is stored:
 - Day totals (generation, consumption, import, export, battery) without limit.
 - No raw data. `wifi.*` (which includes the WLAN password) is discarded.
 
-About 30 KB per system and day, roughly 10 MB per system and year (SQLite in the `rect-data` volume).
+About 30 KB per system and day, roughly 10 MB per system and year (SQLite in the folder `data` next to `docker-compose.yml`).
 
 ## Start
 

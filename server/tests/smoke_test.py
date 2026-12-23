@@ -22,7 +22,7 @@ from rctclient.types import Command  # noqa: E402
 from rctclient.utils import encode_value  # noqa: E402
 
 from rect import apikeys, backup, config, live, plant  # noqa: E402
-from rect.__main__ import bootstrap_admin, watchdog  # noqa: E402
+from rect.__main__ import adopt_old_data, bootstrap_admin, watchdog  # noqa: E402
 from rect.db import Database  # noqa: E402
 from rect.ingest import Connection  # noqa: E402
 from rect.web import export_limiter, login_limiter, make_app  # noqa: E402
@@ -1366,6 +1366,22 @@ async def main():
     except Exception:
         failed = True
     check(failed and len(backup.existing(folder)) == 3 and not list(folder.glob("*.tmp*")), "failed backup leaves nothing and deletes nothing")
+
+    # data of the former Docker volume
+    old, new = Path(tempfile.mkdtemp()), Path(tempfile.mkdtemp())
+    check(not adopt_old_data(old, new) and not list(new.iterdir()), "empty old volume ignored")
+    old_db = Database(old / "rect.db")
+    old_db.set_setting("marker", "old")  # still in the -wal file: the connection stays open
+    (old / "brand").mkdir()
+    (old / "brand" / "logo.png").write_bytes(b"logo")
+    check(adopt_old_data(old, new) and (new / "brand" / "logo.png").read_bytes() == b"logo", "old volume copied")
+    new_db = Database(new / "rect.db")
+    check(new_db.setting("marker") == "old", "copied database complete including its journal")
+    new_db.set_setting("marker", "new")
+    check(not adopt_old_data(old, new) and new_db.setting("marker") == "new" and old_db.setting("marker") == "old",
+          "existing data never overwritten, old volume unchanged")
+    new_db.close()
+    old_db.close()
 
     i18n = Path(__file__).resolve().parent.parent / "static" / "assets" / "i18n"
 

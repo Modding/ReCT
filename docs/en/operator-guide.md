@@ -363,15 +363,21 @@ bottom of each page shows what is running.
 
 ## Backup and restore
 
-All data is in the SQLite file `/data/rect.db` in the Docker volume `rect-data`.
+All data is in the folder `data` next to `docker-compose.yml` (in the container: `/data`): the
+database `rect.db`, the backups in `backup` and the logo in `brand`. The folder belongs to the user
+ReCT runs as (10001), so reading it on the host needs `sudo`. Git ignores it.
+
+**Coming from an older version** with the Docker volume `rect-data`: the first start after the
+update copies its data to `data`. The volume stays unchanged as a safety net and is not used
+any more after that.
 
 **Automatic backup.** Once a day from 2:00 ReCT writes a complete, checked copy of the database
-to `/data/backup/rect-YYYY-MM-DD.db` while running and keeps the newest three (`BACKUP_KEEP`).
-These copies are in the same volume as the database: they help against a broken database or a
+to `data/backup/rect-YYYY-MM-DD.db` while running and keeps the newest three (`BACKUP_KEEP`).
+These copies are on the same disk as the database: they help against a broken database or a
 failed update, not against a lost disk. So copy them to another machine regularly:
 
 ```sh
-docker compose cp rect:/data/backup ./rect-backup
+sudo rsync -a data/backup/ user@other-host:rect-backup/
 ```
 
 **Backup right now**, e.g. before an update (replaces the one of today):
@@ -380,15 +386,15 @@ docker compose cp rect:/data/backup ./rect-backup
 docker compose exec rect python -m rect.backup
 ```
 
-The logo of the [branding](#administration) is not in the database but in `/data/brand`.
+The logo of the [branding](#administration) is not in the database but in `data/brand`.
 
-**Restore** a copied file:
+**Restore:**
 
 ```sh
 docker compose stop rect
-docker compose run --rm --no-deps -v "$PWD/rect-backup/rect-2026-01-01.db:/restore.db:ro" rect \
-  sh -c 'rm -f /data/rect.db-wal /data/rect.db-shm && cp /restore.db /data/rect.db'
-docker compose start rect
+sudo rm -f data/rect.db-wal data/rect.db-shm
+sudo cp data/backup/rect-2026-01-01.db data/rect.db
+docker compose up -d
 ```
 
 The old journal files (`-wal`, `-shm`) must go with the old database; otherwise SQLite would

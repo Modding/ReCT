@@ -46,7 +46,7 @@ Gespeichert wird wenig:
 - Tageswerte (Erzeugung, Verbrauch, Bezug, Einspeisung, Batterie) unbegrenzt.
 - Keine Rohdaten. `wifi.*` (enthält u. a. das WLAN-Passwort) wird verworfen.
 
-Etwa 30 KB pro Anlage und Tag, rund 10 MB pro Anlage und Jahr (SQLite im Volume `rect-data`).
+Etwa 30 KB pro Anlage und Tag, rund 10 MB pro Anlage und Jahr (SQLite im Ordner `data` neben der `docker-compose.yml`).
 
 ## Start
 

@@ -1,7 +1,29 @@
 services:
+  # Runs once before every start: ./data belongs to the user ReCT runs as (Docker creates it as root).
+  init:
+    build: ./server
+    user: "0"
+    command: sh -c "chmod 750 /data && chown -R 10001 /data"
+    restart: "no"
+    network_mode: none
+    volumes:
+      - ./data:/data
+    read_only: true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - FOWNER
+      - DAC_OVERRIDE
+    security_opt:
+      - no-new-privileges:true
+
   rect:
     build: ./server
     restart: unless-stopped
+    depends_on:
+      init:
+        condition: service_completed_successfully
     env_file: .env
     ports:
       # Portal connection of the inverters (raw TCP, not through Cloudflare).
@@ -9,7 +31,10 @@ services:
       # Web interface, reached through the reverse proxy.
       - "${WEB_PUBLISH:-127.0.0.1:8021}:8021"
     volumes:
-      - rect-data:/data
+      # Database, backups and logo, in the folder next to this file.
+      - ./data:/data
+      # Data of installations from before the folder; copied to ./data once (see __main__.py).
+      - rect-data:/old-data:ro
     # Hardening: only /data and /tmp (exports) are writable; no capabilities, no privilege escalation.
     read_only: true
     tmpfs:
