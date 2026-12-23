@@ -250,6 +250,9 @@ are; the running day is filled too, except for the two latest 5-minute values. W
 does not have (e.g. the inverter was off) ReCT does not ask for again until the next restart.
 In master/slave systems filled gaps lack the PV and battery of the slaves.
 
+- **Currently paused** when the inverter's clock is not UTC, which is the normal case: the logs carry
+  the time of this clock, and ReCT does not convert it yet. ReCT reads the clock every
+  5 minutes; the log shows `inverter clock is … h from UTC`. Requested imports start later.
 - A log is read by a WRITE frame that carries only a timestamp, sent to one of the
   `logger.*_log_ts` ids. That selects what to read and changes no setting. ReCT sends WRITE
   frames to no other id; the code refuses any other id.
