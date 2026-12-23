@@ -64,7 +64,7 @@ SLAVE_RECORD_LEN = 108
 # The inverter's own clock, read on request: its wall-clock time encoded as Unix time (see LogClock).
 CLOCK = "flash_rtc.time_stamp"
 CLOCK_DST = "flash_rtc.flag_time_auto_switch"  # whether the clock follows daylight saving time
-CLOCK_STEP_S = 900  # time zones differ by multiples of 15 minutes; the rest is drift
+CLOCK_STEP_S = BUCKET_S  # the clock drifts by minutes; whole buckets keep converted times on the 5-minute grid
 # Read from each slave through the master: its PV power per input.
 SLAVE_PV_NAMES = ("dc_conv.dc_conv_struct[0].p_dc_lp", "dc_conv.dc_conv_struct[1].p_dc_lp")
 
@@ -263,7 +263,7 @@ class Inverter:
         return float(value)
 
     def log_clock(self) -> LogClock | None:
-        """The clock behind the log times, its offset to the nearest quarter hour; None while unknown."""
+        """The clock behind the log times, its offset to the nearest 5 minutes; None while unknown."""
         value, received = self.values.get(CLOCK, (None, 0.0))
         if isinstance(value, bool) or not isinstance(value, int):
             return None
