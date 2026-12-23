@@ -1140,6 +1140,18 @@ async def main():
     responder.cancel()
     w9.close()
 
+    # gaps the log does not have are given up after some tries, also across restarts (stored in the database)
+    sn7 = "0000A000000007"
+    db.run("INSERT INTO inverters (sn, first_seen, last_seen) VALUES (?, ?, ?)", sn7, t_now - 40 * 86400, t_now)
+    inv7, left = live.Inverter(hub, sn7), []
+    left.append(len(history.missing_buckets(hub, inv7)))
+    check(28 * 288 - 3 <= left[0] <= 28 * 288, f"gaps of 28 days found ({left[0]})")
+    db.run("UPDATE inverters SET first_seen = ? WHERE sn = ?", t_now - 7200, sn7)
+    for _ in range(3):
+        left.append(len(history.missing_buckets(hub, inv7)))
+        await history.fill_gaps(lambda oid, ts: asyncio.sleep(0, {}), hub, inv7)
+    check(left[1] == left[2] == left[3] > 0 and history.missing_buckets(hub, inv7) == [], f"unfillable gaps given up after three tries {left}")
+
     # the clock of an inverter: local time, set one hour wrong
     from datetime import timezone
     def utc(*a):

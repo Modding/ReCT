@@ -106,6 +106,14 @@ CREATE TABLE IF NOT EXISTS history_days (
     PRIMARY KEY (sn, day)
 ) WITHOUT ROWID;
 
+-- 5-minute gaps already asked for in the inverter's log, which may not have them (history.fill_gaps).
+CREATE TABLE IF NOT EXISTS gap_tries (
+    sn    TEXT    NOT NULL REFERENCES inverters(sn) ON DELETE CASCADE,
+    ts    INTEGER NOT NULL,
+    tries INTEGER NOT NULL,
+    PRIMARY KEY (sn, ts)
+) WITHOUT ROWID;
+
 -- Days to which the history of a slave was added (slave_history.py), once per slave.
 CREATE TABLE IF NOT EXISTS slave_history_days (
     sn       TEXT NOT NULL REFERENCES inverters(sn) ON DELETE CASCADE,
