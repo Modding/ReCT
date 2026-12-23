@@ -43,7 +43,8 @@ STEP = 300  # 5-minute log
 EMPTY_DAYS_STOP = 2  # the 5-minute log ends after this many days without entries
 MAX_DAY_PAGES = 40  # 288 days each
 MIN_TS = int(datetime(2015, 1, 1, tzinfo=timezone.utc).timestamp())  # unset entries carry the year 2000
-FORMAT, VERSION = "rect-slave-history", 1
+FORMAT, VERSION = "rect-slave-history", 2
+CLOCK, CLOCK_DST = "flash_rtc.time_stamp", "flash_rtc.flag_time_auto_switch"
 
 MINUTE_LOGS = {
     "pv1": "logger.minutes_ea_log_ts",
@@ -100,7 +101,8 @@ def log_request(object_id: int, ts: int) -> bytes:
 
 
 def decode_log(data: bytes) -> dict[int, float]:
-    """A log answer: the request's timestamp, then (uint32 UTC timestamp, float) pairs."""
+    """A log answer: the request's timestamp, then (uint32 timestamp, float) pairs. The
+    times are those of the inverter's clock, not UTC; ReCT converts them on upload."""
     out = {}
     for offset in range(4, len(data) - 7, 8):
         ts, value = struct.unpack_from(">If", data, offset)
@@ -169,8 +171,8 @@ class Inverter:
 
 
 def read_minutes(inverter: Inverter, text: dict, now: int) -> dict[str, dict[int, float]]:
-    """All 5-minute entries, one UTC day after the other back from today.
-    An answer covers the UTC day of its timestamp up to that time, at most 287 entries:
+    """All 5-minute entries, one day after the other back from today (now:
+    the inverter's clock). An answer covers the day of its timestamp up to that time, at most 287 entries:
     the day up to 23:59:59 gives 00:05 to 23:55, a second request the entry at 00:00."""
     series: dict[str, dict[int, float]] = {key: {} for key in MINUTE_LOGS}
     day = now // 86400 * 86400
@@ -202,7 +204,7 @@ def read_minutes(inverter: Inverter, text: dict, now: int) -> dict[str, dict[int
 
 
 def read_days(inverter: Inverter, text: dict, now: int) -> dict[str, dict[str, float]]:
-    """Day totals; a day entry at 23:59:59 holds that UTC day."""
+    """Day totals; a day entry at 23:59:59 holds that day."""
     out: dict[str, dict[str, float]] = {}
     for key, name in DAY_LOGS.items():
         totals: dict[str, float] = {}
@@ -219,7 +221,8 @@ def read_days(inverter: Inverter, text: dict, now: int) -> dict[str, dict[str, f
     return out
 
 
-def to_file(sn: str, name: str, minutes: dict[str, dict[int, float]], days: dict[str, dict[str, float]]) -> dict:
+def to_file(sn: str, name: str, minutes: dict[str, dict[int, float]], days: dict[str, dict[str, float]],
+            clock: dict) -> dict:
     """The upload format: 5-minute series as lists on a common time axis, gaps as null."""
     stamps = sorted(ts for series in minutes.values() for ts in series if ts % STEP == 0)
     block: dict = {"step": STEP, "start": stamps[0] if stamps else None}
@@ -238,6 +241,7 @@ def to_file(sn: str, name: str, minutes: dict[str, dict[int, float]], days: dict
         "sn": sn,
         "name": name,
         "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "clock": clock,  # for the conversion of the times in "minutes"
         "minutes": block,
         "days": days,
     }
@@ -266,7 +270,12 @@ def main() -> int:
             return 1
         name = inverter.read("android_description") or ""
         print(text["device"].format(sn=sn, name=name))
-        now = int(time.time())
+        dst = inverter.read(CLOCK_DST)
+        now = inverter.read(CLOCK)
+        if not now:
+            print(text["no_answer"].format(name=CLOCK))
+            return 1
+        clock = {"time": now, "at": int(time.time()), "dst": dst is not False}
         minutes = read_minutes(inverter, text, now)
         days = read_days(inverter, text, now)
     finally:
@@ -276,7 +285,7 @@ def main() -> int:
         return 1
     path = args.out or f"rect-slave-history-{sn}.json"
     with open(path, "w", encoding="utf-8") as f:
-        json.dump(to_file(sn, name, minutes, days), f, separators=(",", ":"))
+        json.dump(to_file(sn, name, minutes, days, clock), f, separators=(",", ":"))
     print()
     print(text["written"].format(path=os.path.abspath(path)))
     return 0

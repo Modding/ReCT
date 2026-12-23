@@ -25,7 +25,7 @@ from rctclient.types import Command, FrameType
 from rctclient.utils import decode_value
 
 from . import auth, history
-from .live import CLOCK, SLAVE_DATA, SLAVE_PV_NAMES, SN_RE, Hub, clean, is_excluded
+from .live import CLOCK, CLOCK_DST, SLAVE_DATA, SLAVE_PV_NAMES, SN_RE, Hub, clean, is_excluded
 
 log = logging.getLogger("rect.ingest")
 
@@ -44,7 +44,8 @@ POLL_INTERVAL_S = 20
 POLL_NAMES = ("net.n_slaves", SLAVE_DATA, "net.slave_p_total", "net.soc_av")
 # Built once from READ frames only.
 POLL_REQUEST = b"".join(make_frame(Command.READ, REGISTRY.get_by_name(n).object_id) for n in POLL_NAMES)
-CLOCK_REQUEST = make_frame(Command.READ, REGISTRY.get_by_name(CLOCK).object_id)
+# The clock last: its answer starts what waits for it.
+CLOCK_REQUEST = b"".join(make_frame(Command.READ, REGISTRY.get_by_name(n).object_id) for n in (CLOCK_DST, CLOCK))
 CLOCK_EVERY = 15  # polls: every 5 minutes, and at the start of each connection
 SLAVE_PV_IDS = {REGISTRY.get_by_name(n).object_id: index for index, n in enumerate(SLAVE_PV_NAMES)}
 PLANT_ANSWER_S = 2.0  # a slave answers within a second
@@ -113,21 +114,23 @@ class Connection:
         inv = self.inverter
         if inv is None or (self.importer is not None and not self.importer.done()):
             return
-        # The log times are times of the inverter's clock, but history.py takes them as UTC. Until it
-        # converts them, reading the logs would store values at the wrong time.
-        offset = inv.clock_offset()
-        if offset is None:
+        clock = inv.log_clock()  # needed to read the log times
+        if clock is None:
             return
         if not self._clock_logged:
             self._clock_logged = True
-            log.info("%s: inverter clock is %+.2f h from UTC%s", inv.sn, offset / 3600,
-                     "; history import and gap filling paused" if offset else "")
-        if offset:
+            log.info("%s: inverter clock is %+.2f h from UTC, %s daylight saving time%s", inv.sn, clock.offset / 3600,
+                     "with" if clock.dst else "without",
+                     "" if clock.plausible else "; not set, history import and gap filling paused")
+        if not clock.plausible or not inv.registered:
             return
-        if history.requested(self.hub, inv.sn):
-            self.importer = asyncio.create_task(history.run(self.read_log, self.hub, inv))
+        if not history.times_correct(self.hub, inv.sn):
+            if history.may_retry(inv.sn):
+                self.importer = asyncio.create_task(history.correct_times(self.hub, inv.sn, clock))
+        elif history.requested(self.hub, inv.sn):
+            self.importer = asyncio.create_task(history.run(self.read_log, self.hub, inv, clock))
         elif history.gaps_due(self.hub, inv):
-            self.importer = asyncio.create_task(history.fill_gaps(self.read_log, self.hub, inv))
+            self.importer = asyncio.create_task(history.fill_gaps(history.in_utc(self.read_log, clock), self.hub, inv))
 
     async def poll(self) -> None:
         polls = 0

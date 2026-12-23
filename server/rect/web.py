@@ -1186,6 +1186,8 @@ async def admin_slave_history(request: web.Request) -> web.Response:
         raise ApiError(404, "inverter_not_found")
     try:
         slave, minutes, days = slave_history.parse(await read_json(request, UPLOAD_JSON))
+    except slave_history.OutdatedFile:
+        raise ApiError(400, "outdated_file") from None
     except slave_history.InvalidFile:
         raise ApiError(400, "invalid_file") from None
     if not inv.has_slaves:

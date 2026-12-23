@@ -1,7 +1,7 @@
 """Adds the history of a slave, read by tools/slave_history.py, to its master's data.
 
 The master forwards only small log answers from its slaves (about 1 KB), and an
-answer always starts at UTC midnight, so the slaves' logs cannot be read over
+answer always starts at midnight, so the slaves' logs cannot be read over
 the portal connection. The tool reads them directly from the slave in the home
 network; an admin uploads its file here.
 
@@ -21,10 +21,10 @@ from datetime import date, datetime, timezone
 
 from . import config
 from .history import MAX_W, MAX_WH, imported
-from .live import BUCKET_S, SN_RE, Hub, day_bounds, negative_part, positive
+from .live import BUCKET_S, CLOCK_STEP_S, SN_RE, Hub, LogClock, day_bounds, negative_part, positive
 
 FORMAT = "rect-slave-history"
-VERSION = 1
+VERSION = 2  # 1 had no clock, so its times cannot be converted
 MINUTE_KEYS = ("pv1", "pv2", "battery", "soc")
 DAY_KEYS = ("pv1", "pv2")
 MAX_VALUES = 400 * 288  # per series: more than the inverter's 5-minute log holds
@@ -34,6 +34,23 @@ MIN_TS = int(datetime(2015, 1, 1, tzinfo=timezone.utc).timestamp())
 
 class InvalidFile(ValueError):
     pass
+
+
+class OutdatedFile(InvalidFile):
+    pass
+
+
+def _clock(data) -> LogClock:
+    """The slave's clock when the tool read its logs: {"time": its time, "at": UTC, "dst": bool}."""
+    if not isinstance(data, dict):
+        raise InvalidFile("clock")
+    clock_time, at, dst = data.get("time"), data.get("at"), data.get("dst")
+    if any(isinstance(v, bool) or not isinstance(v, int) or not MIN_TS <= v < 2**32 for v in (clock_time, at)) or not isinstance(dst, bool):
+        raise InvalidFile("clock")
+    clock = LogClock(round((clock_time - at) / CLOCK_STEP_S) * CLOCK_STEP_S, at, dst)
+    if not clock.plausible:
+        raise InvalidFile("clock")
+    return clock
 
 
 def _number(value, limit: float) -> float | None:
@@ -46,9 +63,14 @@ def _number(value, limit: float) -> float | None:
 
 def parse(data: dict) -> tuple[str, dict[str, dict[int, float]], dict[str, dict[date, float]]]:
     """Checks a file of the tool; returns the slave's serial number, its 5-minute
-    values (series -> end of the 5 minutes -> value) and day totals (series -> UTC day -> Wh)."""
-    if not isinstance(data, dict) or data.get("format") != FORMAT or data.get("version") != VERSION:
+    values (series -> end of the 5 minutes -> value) and day totals (series -> day -> Wh)."""
+    if not isinstance(data, dict) or data.get("format") != FORMAT:
         raise InvalidFile("format")
+    if data.get("version") == 1:
+        raise OutdatedFile("version")
+    if data.get("version") != VERSION:
+        raise InvalidFile("format")
+    clock = _clock(data.get("clock"))
     sn = data.get("sn")
     if not isinstance(sn, str) or not SN_RE.match(sn):
         raise InvalidFile("sn")
@@ -58,7 +80,7 @@ def parse(data: dict) -> tuple[str, dict[str, dict[int, float]], dict[str, dict[
     start, step = minutes_in.get("start"), minutes_in.get("step")
     minutes: dict[str, dict[int, float]] = {}
     if any(isinstance(minutes_in.get(k), list) and minutes_in[k] for k in MINUTE_KEYS):
-        if step != BUCKET_S or isinstance(start, bool) or not isinstance(start, int) or start < MIN_TS or start % BUCKET_S:
+        if step != BUCKET_S or isinstance(start, bool) or not isinstance(start, int) or not MIN_TS <= start < 2**32 or start % BUCKET_S:
             raise InvalidFile("start")
     for key in MINUTE_KEYS:
         values = minutes_in.get(key, [])
@@ -69,7 +91,7 @@ def parse(data: dict) -> tuple[str, dict[str, dict[int, float]], dict[str, dict[
         for index, value in enumerate(values):
             value = _number(value, limit)
             if value is not None:
-                series[start + index * BUCKET_S] = value
+                series[clock.to_utc(start + index * BUCKET_S)] = value
         minutes[key] = series
     days: dict[str, dict[date, float]] = {}
     for key in DAY_KEYS:

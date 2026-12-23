@@ -255,19 +255,23 @@ unverändert; auch der laufende Tag wird gefüllt, bis auf die zwei jüngsten 5-
 Was das Log nicht hat (z. B. der Wechselrichter war aus), fragt ReCT bis zum nächsten Neustart
 nicht erneut an. Bei Master/Slave-Anlagen fehlen in gefüllten Lücken PV und Batterie der Slaves.
 
-- **Derzeit angehalten**, wenn die Uhr des Wechselrichters nicht auf UTC steht, und das ist der
-  Normalfall: Die Logs tragen die Zeit dieser Uhr, und ReCT rechnet sie noch nicht um. ReCT
-  liest die Uhr alle 5 Minuten; im Log steht `inverter clock is … h from UTC`. Angeforderte
-  Importe starten später.
+- **Uhr.** Die Logs tragen die Zeit der Uhr im Wechselrichter. ReCT liest diese Uhr alle
+  5 Minuten und rechnet die Zeiten um, auch wenn sie um Stunden falsch geht; im Log des
+  Servers steht `inverter clock is … h from UTC`. Ist die Uhr gar nicht gestellt, warten Import
+  und Lückenfüllen. Willst du die Uhr des Wechselrichters korrigieren, importiere vorher die
+  Historie: Ältere Log-Einträge behalten die alte Zeit.
+- **Korrektur älterer Importe.** Versionen vor dem 23.12.2026 haben Werte aus den Logs einige
+  Stunden zu spät gespeichert. ReCT verschiebt sie einmalig von selbst und schreibt vorher eine
+  Kopie der Datenbank nach `data/backup/before-log-times.db`; lösche sie, wenn alles stimmt.
 - Ein Log wird mit einem WRITE-Befehl gelesen, der nur einen Zeitstempel trägt, gesendet an
   eine der `logger.*_log_ts`-IDs. Das wählt aus, was gelesen wird, und ändert keine
   Einstellung. An andere IDs schickt ReCT keine WRITE-Befehle; der Code lehnt sie ab.
 - Die Logs kennen nur den Wechselrichter, der antwortet. Bei Master/Slave-Anlagen fehlen in
   importierten Tagen PV und Batterie der Slaves, bis du ihre Historie hochlädst (siehe
   Slave-Historie); der Hausverbrauch ist trotzdem vollständig.
-- Tages-Logs haben keine Batteriewerte, und ihre Tage sind UTC-Tage. Ein importierter Tag
-  kann deshalb um ein bis zwei Stunden gegen den lokalen Tag verschoben sein. Tage im Bereich
-  des 5-Minuten-Logs rechnet ReCT aus den 5-Minuten-Werten.
+- Tages-Logs haben keine Batteriewerte, und ihre Tage richten sich nach der Uhr des
+  Wechselrichters. Geht sie falsch, ist ein importierter Tag um so viel verschoben. Tage, die im
+  5-Minuten-Log liegen, berechnet ReCT aus den 5-Minuten-Werten.
 - Der erste Import liest einige hundert kleine Antworten, verteilt über mehrere Verbindungen.
 
 **Slave-Historie.** Der Master reicht von seinen Slaves nur kleine Log-Antworten weiter. Über

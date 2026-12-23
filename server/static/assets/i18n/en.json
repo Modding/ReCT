@@ -540,6 +540,7 @@
     "brand_logo_invalid": "The logo must be a PNG, JPEG or WebP image.",
     "brand_logo_size": "The logo must be between 128 and 4000 pixels wide and high.",
     "brand_logo_too_large": "The logo file may be at most 3 MB.",
+    "outdated_file": "The file is from an old version of the tool. Please update slave_history.py and run it again.",
     "invalid_file": "The file is not a slave history from ReCT",
     "no_slaves": "This system has no slave (or is not connected right now)",
     "not_a_slave": "This inverter is not a slave of this system",

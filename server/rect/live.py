@@ -61,9 +61,9 @@ DAILY_FIELDS = ("pv_wh", "ext_wh", "house_wh", "import_wh", "export_wh", "charge
 
 SLAVE_DATA = "net.slave_data"
 SLAVE_RECORD_LEN = 108
-# The inverter's own clock, read on request: its wall-clock time encoded as Unix time. Its logs carry
-# times of this clock, not UTC (see ingest.py, start_import).
+# The inverter's own clock, read on request: its wall-clock time encoded as Unix time (see LogClock).
 CLOCK = "flash_rtc.time_stamp"
+CLOCK_DST = "flash_rtc.flag_time_auto_switch"  # whether the clock follows daylight saving time
 CLOCK_STEP_S = 900  # time zones differ by multiples of 15 minutes; the rest is drift
 # Read from each slave through the master: its PV power per input.
 SLAVE_PV_NAMES = ("dc_conv.dc_conv_struct[0].p_dc_lp", "dc_conv.dc_conv_struct[1].p_dc_lp")
@@ -159,6 +159,36 @@ def day_bounds(day: date) -> tuple[int, int]:
     return int(start.timestamp()), int(end.timestamp())
 
 
+class LogClock:
+    """Converts between UTC and the times in an inverter's logs. These are times of its own clock:
+    local time encoded as Unix time, and that clock may also be set wrong. offset: how far it was
+    ahead of UTC at the time `at`; with dst it changes with the daylight saving time of TZ."""
+
+    MAX_OFFSET_S = 15 * 3600  # more than any time zone: the clock is not set
+
+    def __init__(self, offset: int, at: float, dst: bool = True):
+        self.offset, self.dst = offset, dst
+        self._base = offset - (self._zone(at) if dst else 0)
+
+    @staticmethod
+    def _zone(ts: float) -> int:
+        return int(datetime.fromtimestamp(ts, config.TZ).utcoffset().total_seconds())
+
+    @property
+    def plausible(self) -> bool:
+        return abs(self.offset) <= self.MAX_OFFSET_S
+
+    def to_log(self, ts: int) -> int:
+        return ts + self._base + (self._zone(ts) if self.dst else 0)
+
+    def to_utc(self, log_ts: int) -> int:
+        """The hour that occurs twice in autumn always gives the same one of its two times."""
+        ts = log_ts - self.offset
+        for _ in range(2):
+            ts = log_ts - (self.to_log(ts) - ts)
+        return ts
+
+
 class Inverter:
     def __init__(
         self, hub: "Hub", sn: str, name: str = "", bms_sn: str = "", last_seen: float = 0.0,
@@ -232,12 +262,13 @@ class Inverter:
             return None
         return float(value)
 
-    def clock_offset(self) -> int | None:
-        """Seconds the inverter's clock is ahead of UTC, to the nearest quarter hour; None while unknown."""
+    def log_clock(self) -> LogClock | None:
+        """The clock behind the log times, its offset to the nearest quarter hour; None while unknown."""
         value, received = self.values.get(CLOCK, (None, 0.0))
         if isinstance(value, bool) or not isinstance(value, int):
             return None
-        return round((value - received) / CLOCK_STEP_S) * CLOCK_STEP_S
+        offset = round((value - received) / CLOCK_STEP_S) * CLOCK_STEP_S
+        return LogClock(offset, received, self.values.get(CLOCK_DST, (True, 0.0))[0] is not False)
 
     def online(self, now: float | None = None) -> bool:
         return bool(self.last_seen) and (now or time.time()) - self.last_seen < OFFLINE_S
