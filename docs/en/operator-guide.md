@@ -250,17 +250,22 @@ are; the running day is filled too, except for the two latest 5-minute values. W
 does not have (e.g. the inverter was off) ReCT does not ask for again until the next restart.
 In master/slave systems filled gaps lack the PV and battery of the slaves.
 
-- **Currently paused** when the inverter's clock is not UTC, which is the normal case: the logs carry
-  the time of this clock, and ReCT does not convert it yet. ReCT reads the clock every
-  5 minutes; the log shows `inverter clock is … h from UTC`. Requested imports start later.
+- **Clock.** The logs carry the time of the inverter's own clock. ReCT reads that clock every
+  5 minutes and converts the times, also if the clock is some hours off; the log of the
+  server shows `inverter clock is … h from UTC`. If the clock is not set at all, import and gap
+  filling wait. Should you correct the inverter's clock, import the history first: older
+  log entries keep the old time.
+- **Correction of older imports.** Versions before 2026-12-23 stored values from the logs some
+  hours too late. ReCT moves them once on its own and first writes a copy of the
+  database to `data/backup/before-log-times.db`; delete it when everything looks right.
 - A log is read by a WRITE frame that carries only a timestamp, sent to one of the
   `logger.*_log_ts` ids. That selects what to read and changes no setting. ReCT sends WRITE
   frames to no other id; the code refuses any other id.
 - The logs know only the inverter that answers. In master/slave systems imported days lack the
   PV and battery of the slaves until you upload their history (see Slave history); house
   consumption is still complete.
-- Day logs have no battery figures, and their days are UTC days, so an imported day may be
-  shifted by one or two hours against the local day. Days within the 5-minute log are
+- Day logs have no battery figures, and their days are days of the inverter's clock. If that clock
+  is wrong, an imported day is shifted by as much. Days within the 5-minute log are
   computed from the 5-minute values.
 - The first import reads a few hundred small answers, spread over several connections.
 

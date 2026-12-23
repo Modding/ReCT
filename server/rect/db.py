@@ -95,7 +95,8 @@ CREATE TABLE IF NOT EXISTS history_import (
     requested INTEGER NOT NULL DEFAULT 0,
     samples   INTEGER NOT NULL DEFAULT 0,
     days      INTEGER NOT NULL DEFAULT 0,
-    last_done INTEGER
+    last_done INTEGER,
+    utc       INTEGER NOT NULL DEFAULT 0  -- values from the logs are stored at their true time (history.correct_times)
 );
 
 -- Days the history import wrote: a later import may complete them, unlike days ReCT recorded.
@@ -271,6 +272,8 @@ class Database:
         for column in ("warn_iso", "warn_string", "report_month", "report_year"):
             if column not in pref_columns:
                 self.run(f"ALTER TABLE notify_prefs ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0")
+        if "utc" not in {row["name"] for row in self.q("PRAGMA table_info(history_import)")}:
+            self.run("ALTER TABLE history_import ADD COLUMN utc INTEGER NOT NULL DEFAULT 0")
         # pair_requests first referenced inverters; requests are now made before a system is stored.
         if any(r["table"] == "inverters" for r in self.q("PRAGMA foreign_key_list(pair_requests)")):
             self.run("ALTER TABLE pair_requests RENAME TO pair_requests_old")

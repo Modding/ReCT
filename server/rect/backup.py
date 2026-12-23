@@ -62,13 +62,12 @@ def due(folder: Path, now: datetime) -> bool:
     return now.hour >= HOUR and not path_for(folder, now.date()).exists()
 
 
-def run(db_path: Path, folder: Path, day: date, keep: int) -> Path:
-    """Writes and checks the backup of the day, then deletes all but the newest `keep` (at least 1)."""
-    folder.mkdir(parents=True, exist_ok=True)
-    for leftover in folder.glob("rect-*.db.tmp*"):  # of an aborted run
-        leftover.unlink()
-    final = path_for(folder, day)
+def write(db_path: Path, final: Path) -> Path:
+    """Writes a checked copy of the database to `final`."""
+    final.parent.mkdir(parents=True, exist_ok=True)
     tmp = final.with_name(final.name + ".tmp")
+    for leftover in final.parent.glob(tmp.name + "*"):  # of an aborted run
+        leftover.unlink()
     started = time.monotonic()
     try:
         source = sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True, timeout=60)
@@ -87,9 +86,17 @@ def run(db_path: Path, folder: Path, day: date, keep: int) -> Path:
     except BaseException:
         tmp.unlink(missing_ok=True)  # e.g. disk full: do not keep it full
         raise
+    log.info("backup %s written (%.1f MB, %.1f s)", final, final.stat().st_size / 1e6, time.monotonic() - started)
+    return final
+
+
+def run(db_path: Path, folder: Path, day: date, keep: int) -> Path:
+    """Writes the backup of the day, then deletes all but the newest `keep` (at least 1)."""
+    for leftover in folder.glob("rect-*.db.tmp*"):  # of an aborted run on another day
+        leftover.unlink()
+    final = write(db_path, path_for(folder, day))
     for old in existing(folder)[: -max(keep, 1)]:
         old.unlink()
-    log.info("backup %s written (%.1f MB, %.1f s)", final, final.stat().st_size / 1e6, time.monotonic() - started)
     return final
 
 

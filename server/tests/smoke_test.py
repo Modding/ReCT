@@ -959,8 +959,13 @@ async def main():
     log_last = t_now // 300 * 300
     minute_values = {"ea": 600.0, "eb": 0.0, "eext": 0.0, "eload": 400.0, "egrid_load": 100.0,
                      "egrid_feed": -50.0, "ebat": 200.0, "soc": 0.5}
+    log_ahead = 2 * 3600  # the logs carry times of the inverter's clock, two hours ahead of UTC here
+
+    def pv2_at(t: int) -> float:  # tells the 5-minute values of a day apart
+        return (t // 300 % 288) / 1000
+
     utc_midnight = t_now // 86400 * 86400
-    day_ends = [utc_midnight - k * 86400 - 1 for k in range(1, 101)]  # 23:59:59 UTC of the last 100 days
+    day_ends = [utc_midnight - k * 86400 - 1 for k in range(1, 101)]  # 23:59:59 of the last 100 days
     day_values = {"ea": 5000.0, "eb": 0.0, "eext": 0.0, "eload": 20000.0, "egrid_load": 15000.0, "egrid_feed": -100.0}
     # yesterday was recorded by ReCT, but only in part: it must stay as it is
     db.run("INSERT INTO samples (sn, ts, pv1) VALUES (?, ?, 111.0)", sn9, d1_start + 3600)
@@ -972,10 +977,11 @@ async def main():
         """None: no answer, like the real inverter for times before the oldest entry of a log."""
         kind, key = name.split(".")[1].split("_", 1)
         key = key[: -len("_log_ts")]
-        if kind == "minutes":  # like the real inverter: back to the start of the UTC day, at most 287 entries
+        if kind == "minutes":  # like the real inverter: back to the start of the day, at most 287 entries
             day0 = until // 86400 * 86400
-            points = [(t, minute_values[key]) for t in range(log_first, log_last + 1, 300) if day0 <= t <= until][-287:]
-            if until < log_first:
+            points = [(t + log_ahead, pv2_at(t) if key == "eb" else minute_values[key])
+                      for t in range(log_first, log_last + 1, 300) if day0 <= t + log_ahead <= until][-287:]
+            if until < log_first + log_ahead:
                 return None
         else:
             points = [(t, day_values[key]) for t in day_ends if t <= until][:288]
@@ -986,7 +992,8 @@ async def main():
         return struct.pack(">I", until) + b"".join(struct.pack(">If", t, v) for t, v in points)
 
     clock_id = REGISTRY.get_by_name(live.CLOCK).object_id
-    clock_ahead = [2 * 3600 + 40]  # two hours and some drift
+    clock_dst_id = REGISTRY.get_by_name(live.CLOCK_DST).object_id
+    clock_ahead = [-10 * 365 * 86400]  # not set
 
     def clock_frame() -> bytes:
         return make_frame(Command.RESPONSE, clock_id, struct.pack(">I", int(time.time()) + clock_ahead[0]))
@@ -1004,6 +1011,8 @@ async def main():
                     seen.append((fr.command, fr.id))
                     if fr.command == Command.READ and fr.id == clock_id:
                         w.write(clock_frame())
+                    if fr.command == Command.READ and fr.id == clock_dst_id:  # off: the test may run on any day
+                        w.write(make_frame(Command.RESPONSE, clock_dst_id, b"\0"))
                     if fr.command == Command.WRITE and fr.id in history.ALLOWED_IDS:
                         until = struct.unpack(">i", bytes(fr.data))[0]
                         name = REGISTRY.get_by_id(fr.id).name
@@ -1046,10 +1055,13 @@ async def main():
         async with TestClient(TestServer(make_app(db, hub))) as anon:
             check((await anon.post(f"/api/admin/inverters/{sn9}/history", json={})).status in (401, 403), "import needs admin")
     await asyncio.sleep(0.5)
-    check(hub.get(sn9).clock_offset() == 7200, f"clock of the inverter read ({hub.get(sn9).clock_offset()} s ahead)")
-    check(not any(c == Command.WRITE for c, _ in seen), "no import while the clock is not UTC")
-    clock_ahead[0] = 40
+    check(not hub.get(sn9).log_clock().plausible and not any(c == Command.WRITE for c, _ in seen),
+          "no import while the inverter's clock is not set")
+    clock_ahead[0] = log_ahead + 40  # and some drift
     w9.write(clock_frame())
+    await asyncio.sleep(0.1)
+    clock = hub.get(sn9).log_clock()
+    check(clock.offset == log_ahead and not clock.dst, f"clock of the inverter read ({clock.offset} s ahead)")
     for _ in range(400):  # same connection: the inverter keeps it open while ReCT polls
         await asyncio.sleep(0.1)
         if history.state(hub, sn9)["last_done"]:
@@ -1078,6 +1090,8 @@ async def main():
     check(row is not None and row["pv1"] == 600 and row["house"] == 400 and row["grid_out"] == 50 and row["bat_out"] == 200
           and row["bat_in"] == 0 and row["soc"] == 50 and row["pv_slave"] is None and row["ext"] is None,
           f"imported 5-minute row mapped {dict(row) if row else None}")
+    pv2 = db.q("SELECT ts, pv2 FROM samples WHERE sn = ? AND pv2 IS NOT NULL AND ts >= ?", sn9, d3_start)
+    check(len(pv2) > 300 and all(abs(r["pv2"] - pv2_at(r["ts"] + 300)) < 1e-6 for r in pv2), "log times converted to UTC")
     check(abs(db.one("SELECT pv_wh FROM daily WHERE sn = ? AND day = ?", sn9, d1.isoformat())["pv_wh"] - 111 * 300 / 3600) < 1e-6,
           "day total of the recorded day unchanged")
     check(abs(db.one("SELECT pv_wh FROM daily WHERE sn = ? AND day = ?", sn9, d2.isoformat())["pv_wh"] - 600 * 24) < 30,
@@ -1088,7 +1102,7 @@ async def main():
           and d["charge_wh"] is None, f"day total from the day log {dict(d) if d else None}")
     check(db.one("SELECT 1 FROM daily WHERE sn = ? AND day < '2001-01-01'", sn9) is None, "unset year-2000 entries skipped")
     before = len(seen)
-    await history.run(lambda oid, ts: asyncio.sleep(0, {}), hub, hub.get(sn9))
+    await history.run(lambda oid, ts: asyncio.sleep(0, {}), hub, hub.get(sn9), clock)
     check(len(seen) == before and not history.state(hub, sn9)["requested"], "no further run without a new request")
     responder.cancel()
     w9.close()
@@ -1111,6 +1125,8 @@ async def main():
           "a filled day stays a recorded day")
     check(db.one("SELECT pv_wh FROM daily WHERE sn = ? AND day = ?", sn9, d1.isoformat())["pv_wh"] > d1_pv + 1000,
           "day total includes the filled values")
+    pv2 = db.q("SELECT ts, pv2 FROM samples WHERE sn = ? AND pv2 IS NOT NULL AND ts >= ?", sn9, d1_start)
+    check(pv2 and all(abs(r["pv2"] - pv2_at(r["ts"] + 300)) < 1e-6 for r in pv2), "filled values at their true time")
     today_start = live.day_bounds(today)[0]
     check(count(today_start, t_now // 300 * 300 - 300) == (t_now // 300 * 300 - 300 - today_start) // 300,
           "gaps of today filled up to the open buckets")
@@ -1124,13 +1140,62 @@ async def main():
     responder.cancel()
     w9.close()
 
+    # the clock of an inverter: local time, set one hour wrong
+    from datetime import timezone
+    def utc(*a):
+        return int(datetime(*a, tzinfo=timezone.utc).timestamp())
+    lc = live.LogClock(7200, utc(2026, 12, 23, 14))
+    check(lc.to_log(utc(2026, 9, 25, 10)) - utc(2026, 9, 25, 10) == 10800
+          and lc.to_log(utc(2026, 12, 1, 10)) - utc(2026, 12, 1, 10) == 7200, "clock follows daylight saving time")
+    hours = range(utc(2026, 3, 1), utc(2026, 12, 1), 900)
+    off = [t for t in hours if lc.to_utc(lc.to_log(t)) != t]
+    check(len(off) == 4 and all(utc(2026, 10, 25, 0) <= t < utc(2026, 10, 25, 2) for t in off),
+          f"log times converted back, except one of the two equal hours in autumn ({len(off)})")
+    fixed = live.LogClock(7200, utc(2026, 12, 23, 14), dst=False)
+    check(fixed.to_utc(fixed.to_log(utc(2026, 7, 1))) == utc(2026, 7, 1) and fixed.to_log(0) == 7200, "clock without daylight saving time")
+
+    # values stored before ReCT knew about that clock move to their true time, once
+    sn8 = "0000A000000008"
+    first8 = utc(2026, 12, 17, 9, 30)
+    db.run("INSERT INTO inverters (sn, first_seen, last_seen) VALUES (?, ?, ?)", sn8, first8, first8)
+    db.run("INSERT INTO history_import (sn, last_done) VALUES (?, 1)", sn8)
+
+    def put(ts, pv1, u_max=None):
+        db.run("INSERT INTO samples (sn, ts, pv1, pv2, house, grid_in, grid_out, u_max) VALUES (?, ?, ?, 0, 400, 100, 0, ?)",
+               sn8, ts, pv1, u_max)
+
+    def pv_at(ts):
+        r8 = db.one("SELECT pv1 FROM samples WHERE sn = ? AND ts = ?", sn8, ts)
+        return r8 and r8["pv1"]
+    for day in ("2026-09-26", "2026-12-16"):
+        db.run("INSERT INTO history_days (sn, day) VALUES (?, ?)", sn8, day)
+    db.run("INSERT INTO daily (sn, day, pv_wh) VALUES (?, '2026-09-25', 7777)", sn8)
+    put(utc(2026, 9, 26, 13), 500.0)  # truly 10:00 UTC
+    put(utc(2026, 9, 25, 22), 5.0)  # truly on the day before, which has a day total only
+    put(utc(2026, 12, 16, 13), 300.0)  # truly 11:00 UTC
+    put(utc(2026, 12, 18, 10), 111.1, 230.5)  # recorded
+    put(utc(2026, 12, 18, 11), 111.3)  # recorded without a voltage
+    put(utc(2026, 12, 18, 12), 200.0)  # filled, truly 10:00 UTC, where a recorded value exists
+    put(utc(2026, 12, 18, 14, 5), 250.0)  # filled, truly 12:05 UTC
+    await history.correct_times(hub, sn8, lc)
+    got = [r["ts"] for r in db.q("SELECT ts FROM samples WHERE sn = ? ORDER BY ts", sn8)]
+    check(got == [utc(2026, 9, 26, 10), utc(2026, 12, 16, 11), utc(2026, 12, 18, 10), utc(2026, 12, 18, 11), utc(2026, 12, 18, 12, 5)]
+          and pv_at(got[0]) == 500 and pv_at(got[1]) == 300 and pv_at(got[2]) == 111.1 and pv_at(got[4]) == 250,
+          f"values from the log moved, recorded ones kept {[(datetime.fromtimestamp(t, timezone.utc).isoformat(), pv_at(t)) for t in got]}")
+    check(db.one("SELECT pv_wh FROM daily WHERE sn = ? AND day = '2026-09-25'", sn8)["pv_wh"] == 7777
+          and abs(db.one("SELECT pv_wh FROM daily WHERE sn = ? AND day = '2026-12-16'", sn8)["pv_wh"] - 25) < 1e-6,
+          "day totals after the correction")
+    check(history.times_correct(hub, sn8) and history.requested(hub, sn8), "corrected once, import continues")
+    check((config.DATA_DIR / "backup" / "before-log-times.db").exists(), "copy of the database kept before the correction")
+
     # slave history: the file of tools/slave_history.py, uploaded by an admin, completes imported days only
     inv9 = hub.get(sn9)
     inv9.update("net.slave_data", slave_record(0x11111111, "TEST SLAVE 9", 0.0, 0.0, 0.5, "2.3.5689", "0000A000000010"))
     stamps = list(range(d3_start + 300, d1_end + 1, 300))
     slave_file = {
-        "format": "rect-slave-history", "version": 1, "sn": "0000A000000010", "name": "TEST SLAVE 9",
-        "minutes": {"step": 300, "start": stamps[0], "pv1": [300.0] * len(stamps), "pv2": [0.0] * len(stamps),
+        "format": "rect-slave-history", "version": 2, "sn": "0000A000000010", "name": "TEST SLAVE 9",
+        "clock": {"time": t_now + log_ahead, "at": t_now, "dst": False},
+        "minutes": {"step": 300, "start": stamps[0] + log_ahead, "pv1": [300.0] * len(stamps), "pv2": [0.0] * len(stamps),
                     "battery": [-100.0] * len(stamps), "soc": [0.3] * len(stamps)},
         "days": {"pv1": {old_day: 4000.0}, "pv2": {old_day: 0.0}},
     }
@@ -1160,6 +1225,10 @@ async def main():
         check(r.status == 400 and (await r.json())["error"] == "not_a_slave", "file of another inverter refused")
         r = await admin.post(url, json={**slave_file, "minutes": {**slave_file["minutes"], "pv1": ["x"]}})
         check(r.status == 400 and (await r.json())["error"] == "invalid_file", "invalid file refused")
+        r = await admin.post(url, json={**slave_file, "version": 1})
+        check(r.status == 400 and (await r.json())["error"] == "outdated_file", "file without the slave's clock refused")
+        r = await admin.post(url, json={**slave_file, "clock": {"time": 5, "at": t_now, "dst": False}})
+        check(r.status == 400 and (await r.json())["error"] == "invalid_file", "file with an unset clock refused")
         async with TestClient(TestServer(make_app(db, hub))) as anon:
             check((await anon.post(url, json=slave_file)).status in (401, 403), "slave history needs admin")
 
@@ -1355,7 +1424,7 @@ async def main():
     check(exits == [1], f"watchdog ends a stalled server {exits}")
 
     # daily backup
-    folder = config.DATA_DIR / "backup"
+    folder = config.DATA_DIR / "backup-test"
     at = datetime(2026, 1, 5, 1, 59, tzinfo=config.TZ)
     check(not backup.due(folder, at) and backup.due(folder, at.replace(hour=2)), "backup due from 2:00")
     folder.mkdir()

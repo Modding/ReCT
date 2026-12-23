@@ -540,6 +540,7 @@
     "brand_logo_invalid": "Das Logo muss ein PNG-, JPEG- oder WebP-Bild sein.",
     "brand_logo_size": "Das Logo muss zwischen 128 und 4000 Pixel breit und hoch sein.",
     "brand_logo_too_large": "Die Logo-Datei darf höchstens 3 MB groß sein.",
+    "outdated_file": "Die Datei stammt von einer alten Version des Werkzeugs. Bitte slave_history.py aktualisieren und neu ausführen.",
     "invalid_file": "Die Datei ist keine Slave-Historie von ReCT",
     "no_slaves": "Diese Anlage hat keinen Slave (oder ist gerade nicht verbunden)",
     "not_a_slave": "Dieser Wechselrichter ist kein Slave dieser Anlage",

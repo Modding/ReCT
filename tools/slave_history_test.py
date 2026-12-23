@@ -22,16 +22,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import slave_history  # noqa: E402
 
 TOOL = Path(__file__).resolve().parent / "slave_history.py"
-NOW = int(time.time())
-LOG_FIRST = (NOW // 86400 - 3) * 86400 + 12 * 3600  # the 5-minute log begins at noon UTC three days ago
+AHEAD = 7200  # the clock of the slave; all its log times are times of this clock
+NOW = int(time.time()) + AHEAD
+LOG_FIRST = (NOW // 86400 - 3) * 86400 + 12 * 3600  # the 5-minute log begins at noon three days ago
 DAY_ENDS = [(NOW // 86400 - k) * 86400 - 1 for k in range(1, 401)]  # 400 days of day totals
 VALUES = {"ea": 500.0, "eb": 0.0, "ebat": -100.0, "soc": 0.25}
-store = {"inverter_sn": "0000A000000002", "android_description": "TEST SLAVE"}
+store = {"inverter_sn": "0000A000000002", "android_description": "TEST SLAVE",
+         "flash_rtc.time_stamp": NOW, "flash_rtc.flag_time_auto_switch": True}
 writes = []
 
 
 def log_answer(name: str, until: int) -> bytes | None:
-    """Like the real inverter: 5-minute answers cover the UTC day of `until` up to it, at most
+    """Like the real inverter: 5-minute answers cover the day of `until` up to it, at most
     287 entries; day answers 288 days; no answer at all for times before the oldest entry."""
     kind, key = name.split(".")[1].split("_", 1)
     key = key[: -len("_log_ts")]
@@ -108,7 +110,9 @@ def main() -> int:
     data = json.loads(path.read_text(encoding="utf-8"))
     m = data["minutes"]
     expected = list(range(LOG_FIRST, NOW // 300 * 300 + 1, 300))
-    check(data["format"] == "rect-slave-history" and data["version"] == 1 and data["sn"] == "0000A000000002", "file header")
+    check(data["format"] == "rect-slave-history" and data["version"] == 2 and data["sn"] == "0000A000000002", "file header")
+    clock = data["clock"]
+    check(clock["time"] == NOW and abs(clock["at"] + AHEAD - NOW) < 60 and clock["dst"] is True, f"clock of the slave {clock}")
     check(m["step"] == 300 and m["start"] == LOG_FIRST and len(m["pv1"]) == len(expected), f"all 5-minute entries ({len(m['pv1'])} of {len(expected)})")
     check(all(v == 500.0 for v in m["pv1"]) and all(v == -100.0 for v in m["battery"]) and all(v == 0.25 for v in m["soc"]),
           "values in place, no gaps")
