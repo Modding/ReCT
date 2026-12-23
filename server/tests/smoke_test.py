@@ -1147,6 +1147,11 @@ async def main():
     left.append(len(history.missing_buckets(hub, inv7)))
     check(28 * 288 - 3 <= left[0] <= 28 * 288, f"gaps of 28 days found ({left[0]})")
     db.run("UPDATE inverters SET first_seen = ? WHERE sn = ?", t_now - 7200, sn7)
+    async def broken_log(oid, ts):
+        raise ConnectionResetError
+    history.next_gap_check[sn7] = _time.monotonic() + 600
+    await history.fill_gaps(broken_log, hub, inv7)
+    check(sn7 not in history.next_gap_check, "interrupted gap filling continues with the next connection")
     for _ in range(3):
         left.append(len(history.missing_buckets(hub, inv7)))
         await history.fill_gaps(lambda oid, ts: asyncio.sleep(0, {}), hub, inv7)

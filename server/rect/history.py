@@ -464,6 +464,7 @@ async def fill_gaps(read_log: ReadLog, hub: Hub, inv: Inverter) -> int:
             log.info("%s: %d missing 5-minute values filled from the inverter's log", sn, added)
         return added
     except (asyncio.TimeoutError, ConnectionError, OSError) as exc:
+        next_gap_check.pop(sn, None)  # the connection ended: the next one checks right away
         log.info("%s: filling gaps interrupted (%s); tries again later", sn, type(exc).__name__)
         return 0
 
