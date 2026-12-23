@@ -1171,6 +1171,14 @@ async def main():
           f"log times converted back, except one of the two equal hours in autumn ({len(off)})")
     fixed = live.LogClock(7200, utc(2026, 12, 23, 14), dst=False)
     check(fixed.to_utc(fixed.to_log(utc(2026, 7, 1))) == utc(2026, 7, 1) and fixed.to_log(0) == 7200, "clock without daylight saving time")
+    iv, now = hub.get(sn9), time.time()
+    saved = iv.values[live.CLOCK]
+    offsets = []
+    for drift in (128, 285, 500):  # a clock that gained this many seconds since it was set
+        iv.values[live.CLOCK] = (int(now) + 3600 + drift, now)
+        offsets.append(iv.log_clock().offset - 3600)
+    iv.values[live.CLOCK] = saved
+    check(offsets == [0, 300, 600], f"drift of the clock corrected to whole 5 minutes ({offsets})")
 
     # values stored before ReCT knew about that clock move to their true time, once
     sn8 = "0000A000000008"
