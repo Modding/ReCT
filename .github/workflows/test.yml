@@ -35,5 +35,20 @@ jobs:
         run: |
           node --check server/static/assets/app.js
           node --check server/static/sw.js
-      - name: Docker image builds
-        run: docker build -t rect-test server
+      - name: Container runs hardened, is healthy, writes a backup and stops cleanly
+        run: |
+          sed 's/^ADMIN_PASSWORD=$/ADMIN_PASSWORD=ci-password-1/' .env.example > .env
+          docker compose up -d --build
+          for i in $(seq 45); do
+            state=$(docker inspect -f '{{.State.Health.Status}}' "$(docker compose ps -q rect)")
+            [ "$state" = healthy ] && break; sleep 2
+          done
+          test "$state" = healthy
+          test "$(curl -fsS http://127.0.0.1:8021/health)" = ok
+          docker compose exec -T rect python -m rect.backup
+          docker compose exec -T rect sh -c 'ls -l /data/backup && touch /tmp/ok && ! touch /app/x'
+          docker compose stop
+          docker compose logs rect | grep 'rect: stopped'
+      - name: Container log
+        if: always()
+        run: docker compose logs; docker compose down -v

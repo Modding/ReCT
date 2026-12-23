@@ -140,6 +140,7 @@ def secure_headers(headers, cache: str) -> None:
 # -- helpers ----------------------------------------------------------------
 
 
+HEALTH_MAX_S = 60  # the hub ticks every 10 s
 MAX_JSON = 256 * 1024  # request bodies; uploads (logo, prices, slave history) up to client_max_size
 UPLOAD_JSON = 4 * 1024 * 1024
 
@@ -295,6 +296,12 @@ def versioned(name: str, content_type: str):
 
 INDEX_HTML = (STATIC_DIR / "index.html").read_text(encoding="utf-8").replace("__VERSION__", VERSION)
 BASE_MANIFEST = json.loads((STATIC_DIR / "manifest.webmanifest").read_text(encoding="utf-8"))
+
+
+async def health(request: web.Request) -> web.Response:
+    """For the Docker health check and external monitoring; no login, so it tells nothing else."""
+    ok = time.monotonic() - request.app[HUB].last_tick < HEALTH_MAX_S
+    return web.Response(text="ok" if ok else "stalled", status=200 if ok else 503)
 
 
 async def index(request: web.Request) -> web.Response:
@@ -1456,6 +1463,7 @@ def make_app(
     app[WEATHER] = weather or plant.Weather(db)
     r = app.router
     r.add_get("/", index)
+    r.add_get("/health", health)
     r.add_get("/sw.js", versioned("sw.js", "text/javascript"))
     r.add_get("/manifest.webmanifest", manifest)
     r.add_get("/brand.css", brand_css)

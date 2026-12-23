@@ -10,6 +10,14 @@ services:
       - "${WEB_PUBLISH:-127.0.0.1:8021}:8021"
     volumes:
       - rect-data:/data
+    # Hardening: only /data and /tmp (exports) are writable; no capabilities, no privilege escalation.
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     logging:
       driver: json-file
       options:

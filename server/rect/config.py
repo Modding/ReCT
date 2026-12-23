@@ -15,6 +15,7 @@ WEB_PORT = 8021
 
 TZ = ZoneInfo(os.environ.get("TZ", "Europe/Berlin"))
 RETENTION_DAYS = int(os.environ.get("RETENTION_DAYS", "365"))
+BACKUP_KEEP = int(os.environ.get("BACKUP_KEEP", "3"))  # daily backups kept (backup.py); 0 turns them off
 
 ADMIN_USERNAME = os.environ.get("ADMIN_USERNAME", "admin").strip()
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "")

@@ -228,6 +228,8 @@ name: they inject scripts that the Content Security Policy blocks.
 
 ## Known limits
 
+- The server needs a fixed public IP address (or a VPN): as far as we know, the inverter does not
+  notice when the address behind the host name changes, so DynDNS is not reliable.
 - The protocol has no authentication. Anyone who knows serial numbers can send data for
   someone else's system to the server.
 - Faults arrive as 128 bits in `fault[0..3].flt`; fault number = field × 32 + bit. The
@@ -254,7 +256,7 @@ python server/tests/smoke_test.py   # server: frames, API, pairing, language fil
 python tools/redirect_test.py       # redirect tool against a fake inverter
 ```
 
-GitHub Actions runs both on every push and builds the Docker image.
+GitHub Actions runs both on every push, builds the Docker image and starts it.
 
 ## License
 
