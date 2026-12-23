@@ -10,11 +10,13 @@ def _bool(name: str, default: bool) -> bool:
 
 
 DATA_DIR = Path(os.environ.get("DATA_DIR", "/data"))
+OLD_DATA_DIR = Path("/old-data")  # the Docker volume used before ./data (docker-compose.yml)
 INGEST_PORT = 8899
 WEB_PORT = 8021
 
 TZ = ZoneInfo(os.environ.get("TZ", "Europe/Berlin"))
 RETENTION_DAYS = int(os.environ.get("RETENTION_DAYS", "365"))
+BACKUP_KEEP = int(os.environ.get("BACKUP_KEEP", "3"))  # daily backups kept (backup.py); 0 turns them off
 
 ADMIN_USERNAME = os.environ.get("ADMIN_USERNAME", "admin").strip()
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "")

@@ -46,6 +46,11 @@ Inverter (master) ──TCP 8899──▶ ReCT ◀──HTTPS── reverse prox
 ## Requirements
 
 - A Linux server with Docker and Docker Compose, reachable from the internet.
+- **A fixed public IP address.** DynDNS is not reliable: as far as we know, the inverter
+  resolves the host name only when it starts or when its network settings are saved, and keeps
+  dialling the old address after a change. Without a fixed address, connect the
+  inverter's network to the server with a VPN (e.g. WireGuard between the routers) and enter
+  the server's internal address.
 - **TCP port 8899 open** to the internet. The inverters connect to it.
 - **Two host names** (or one for each purpose):
   - one for the inverters, e.g. `portal.example.org`, **DNS only** (no Cloudflare proxy);
@@ -76,6 +81,7 @@ Settings in `.env`:
 | `CLIENT_IP_HEADER` | – | Header with the visitor's address, set by the proxy: `CF-Connecting-IP` behind Cloudflare, `X-Forwarded-For` behind HAProxy/nginx. Then failed sign-ins only lock the attacker's address, not the user for everyone. Only set it if port 8021 is reachable through this proxy alone. |
 | `TZ` | `Europe/Berlin` | Time zone for days in the history |
 | `RETENTION_DAYS` | `365` | Days to keep the 5-minute values. Day totals are kept forever. |
+| `BACKUP_KEEP` | `3` | Daily backups to keep, see [Backup and restore](#backup-and-restore). `0` turns them off. |
 | `WEB_PUBLISH` | `127.0.0.1:8021` | Where port 8021 is published. Keep `127.0.0.1` if the proxy runs on the same host. |
 
 Firewall: open TCP 8899 to everybody. Do not open 8021; only the reverse proxy reaches it.
@@ -357,23 +363,38 @@ bottom of each page shows what is running.
 
 ## Backup and restore
 
-All data is in the SQLite file `/data/rect.db` in the Docker volume `rect-data`.
+All data is in the folder `data` next to `docker-compose.yml` (in the container: `/data`): the
+database `rect.db`, the backups in `backup` and the logo in `brand`. The folder belongs to the user
+ReCT runs as (10001), so reading it on the host needs `sudo`. Git ignores it.
 
-**Backup** (while running, consistent):
+**Coming from an older version** with the Docker volume `rect-data`: the first start after the
+update copies its data to `data`. The volume stays unchanged as a safety net and is not used
+any more after that.
+
+**Automatic backup.** Once a day from 2:00 ReCT writes a complete, checked copy of the database
+to `data/backup/rect-YYYY-MM-DD.db` while running and keeps the newest three (`BACKUP_KEEP`).
+These copies are on the same disk as the database: they help against a broken database or a
+failed update, not against a lost disk. So copy them to another machine regularly:
 
 ```sh
-docker compose exec rect python -c "import sqlite3; sqlite3.connect('/data/rect.db').backup(sqlite3.connect('/data/backup.db'))"
-docker compose cp rect:/data/backup.db ./rect-backup-$(date +%F).db
-docker compose exec rect rm /data/backup.db
+sudo rsync -a data/backup/ user@other-host:rect-backup/
 ```
+
+**Backup right now**, e.g. before an update (replaces the one of today):
+
+```sh
+docker compose exec rect python -m rect.backup
+```
+
+The logo of the [branding](#administration) is not in the database but in `data/brand`.
 
 **Restore:**
 
 ```sh
 docker compose stop rect
-docker compose run --rm --no-deps -v "$PWD/rect-backup-2026-01-01.db:/restore.db:ro" rect \
-  sh -c 'rm -f /data/rect.db-wal /data/rect.db-shm && cp /restore.db /data/rect.db'
-docker compose start rect
+sudo rm -f data/rect.db-wal data/rect.db-shm
+sudo cp data/backup/rect-2026-01-01.db data/rect.db
+docker compose up -d
 ```
 
 The old journal files (`-wal`, `-shm`) must go with the old database; otherwise SQLite would
@@ -384,6 +405,11 @@ Store it like other personal data.
 
 ## Troubleshooting
 
+**Is the server running?** `/health` answers `ok` without sign-in (503 when the server
+stands still), also for external monitoring. Docker checks it every 30 seconds;
+`docker compose ps` shows `healthy`. If the server hangs for more than 5 minutes, it ends itself
+and Docker starts it again; the log then says where it hung.
+
 **The inverter does not connect.**
 
 - `docker compose logs -f rect` shows no `new inverter` line.
@@ -391,6 +417,8 @@ Store it like other personal data.
   port 8899, connection on?
 - Did you save the network settings in the manufacturer's app afterwards?
 - Does the host name resolve to your server, and is it DNS only?
+- Has the public IP address of the server changed? The inverter keeps using the old one until it
+  restarts or its network settings are saved again; see [Requirements](#requirements).
 - Is TCP 8899 open? From outside: `nc -vz portal.example.org 8899`.
 
 **The live view stays at "Waiting for data …" or freezes.** The proxy buffers the event stream

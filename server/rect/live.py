@@ -422,6 +422,7 @@ class Hub:
     def __init__(self, db: Database):
         self.db = db
         self.inverters: dict[str, Inverter] = {}
+        self.last_tick = time.monotonic()  # sign of life for /health and the watchdog (__main__.py)
 
     def get(self, sn: str) -> Inverter | None:
         inv = self.inverters.get(sn)
@@ -607,6 +608,7 @@ class Hub:
         last_maintenance = 0.0
         while True:
             await asyncio.sleep(TICK_S)
+            self.last_tick = time.monotonic()
             now = time.time()
             try:
                 for inv in list(self.inverters.values()):

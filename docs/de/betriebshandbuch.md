@@ -47,6 +47,11 @@ Wechselrichter (Master) ──TCP 8899──▶ ReCT ◀──HTTPS── Revers
 ## Voraussetzungen
 
 - Ein Linux-Server mit Docker und Docker Compose, aus dem Internet erreichbar.
+- **Eine feste öffentliche IP-Adresse.** DynDNS ist nicht zuverlässig: Nach allem, was bekannt
+  ist, löst der Wechselrichter den Hostnamen nur beim Start oder beim Speichern seiner
+  Netzwerkeinstellungen auf und wählt nach einem Wechsel weiter die alte Adresse. Ohne feste
+  Adresse: das Netz des Wechselrichters per VPN mit dem Server verbinden (z. B. WireGuard
+  zwischen den Routern) und die interne Adresse des Servers eintragen.
 - **TCP-Port 8899 offen** ins Internet. Dorthin verbinden sich die Wechselrichter.
 - **Zwei Hostnamen** (oder je einer pro Zweck):
   - einer für die Wechselrichter, z. B. `portal.example.org`, **DNS only** (ohne
@@ -77,6 +82,7 @@ Einstellungen in `.env`:
 | `CLIENT_IP_HEADER` | – | Header mit der Adresse des Besuchers, gesetzt vom Proxy: `CF-Connecting-IP` hinter Cloudflare, `X-Forwarded-For` hinter HAProxy/nginx. Damit sperrt die Anmeldung nach Fehlversuchen nur die Adresse des Angreifers, nicht den Benutzer für alle. Nur setzen, wenn Port 8021 ausschließlich über diesen Proxy erreichbar ist. |
 | `TZ` | `Europe/Berlin` | Zeitzone für die Tage im Verlauf |
 | `RETENTION_DAYS` | `365` | Tage, die 5-Minuten-Werte bleiben. Tageswerte bleiben immer. |
+| `BACKUP_KEEP` | `3` | Wie viele tägliche Backups bleiben, siehe [Backup und Wiederherstellung](#backup-und-wiederherstellung). `0` schaltet sie aus. |
 | `WEB_PUBLISH` | `127.0.0.1:8021` | Wo Port 8021 veröffentlicht wird. `127.0.0.1` lassen, wenn der Proxy auf demselben Host läuft. |
 
 Firewall: TCP 8899 für alle öffnen. 8021 nicht öffnen, nur der Reverse Proxy greift darauf zu.
@@ -368,23 +374,40 @@ unten auf jeder Seite zeigt, was läuft.
 
 ## Backup und Wiederherstellung
 
-Alle Daten stehen in der SQLite-Datei `/data/rect.db` im Docker-Volume `rect-data`.
+Alle Daten liegen im Ordner `data` neben der `docker-compose.yml` (im Container: `/data`): die
+Datenbank `rect.db`, die Backups in `backup` und das Logo in `brand`. Der Ordner gehört dem
+Benutzer, unter dem ReCT läuft (10001); zum Lesen auf dem Host brauchst du `sudo`. Git
+ignoriert ihn.
 
-**Backup** (im laufenden Betrieb, konsistent):
+**Umstieg von einer älteren Version** mit dem Docker-Volume `rect-data`: Der erste Start nach
+dem Update kopiert dessen Daten nach `data`. Das Volume bleibt als Sicherheit unverändert
+liegen und wird danach nicht mehr benutzt.
+
+**Automatisches Backup.** Einmal am Tag ab 2 Uhr schreibt ReCT im laufenden Betrieb eine
+vollständige, geprüfte Kopie der Datenbank nach `data/backup/rect-JJJJ-MM-TT.db` und behält
+die neuesten drei (`BACKUP_KEEP`). Die Kopien liegen auf derselben Platte wie die Datenbank: Sie
+helfen bei einer kaputten Datenbank oder einem misslungenen Update, nicht bei einer
+defekten Festplatte. Kopiere sie deshalb regelmäßig auf einen anderen Rechner:
 
 ```sh
-docker compose exec rect python -c "import sqlite3; sqlite3.connect('/data/rect.db').backup(sqlite3.connect('/data/backup.db'))"
-docker compose cp rect:/data/backup.db ./rect-backup-$(date +%F).db
-docker compose exec rect rm /data/backup.db
+sudo rsync -a data/backup/ user@anderer-host:rect-backup/
 ```
+
+**Sofort sichern**, z. B. vor einem Update (ersetzt das Backup von heute):
+
+```sh
+docker compose exec rect python -m rect.backup
+```
+
+Das Logo aus dem [Branding](#verwaltung) liegt nicht in der Datenbank, sondern in `data/brand`.
 
 **Wiederherstellen:**
 
 ```sh
 docker compose stop rect
-docker compose run --rm --no-deps -v "$PWD/rect-backup-2026-01-01.db:/restore.db:ro" rect \
-  sh -c 'rm -f /data/rect.db-wal /data/rect.db-shm && cp /restore.db /data/rect.db'
-docker compose start rect
+sudo rm -f data/rect.db-wal data/rect.db-shm
+sudo cp data/backup/rect-2026-01-01.db data/rect.db
+docker compose up -d
 ```
 
 Die alten Journal-Dateien (`-wal`, `-shm`) müssen mit der alten Datenbank weg, sonst wendet
@@ -395,6 +418,11 @@ Anlagen. Bewahre es auf wie andere personenbezogene Daten.
 
 ## Fehlersuche
 
+**Läuft der Server?** `/health` antwortet ohne Anmeldung mit `ok` (503, wenn der Server
+stillsteht), auch für externe Überwachung. Docker prüft das alle 30 Sekunden;
+`docker compose ps` zeigt `healthy`. Hängt der Server länger als 5 Minuten, beendet er sich
+und Docker startet ihn neu; im Log steht dann, wo er hing.
+
 **Der Wechselrichter verbindet sich nicht.**
 
 - `docker compose logs -f rect` zeigt keine Zeile `new inverter`.
@@ -402,6 +430,9 @@ Anlagen. Bewahre es auf wie andere personenbezogene Daten.
   Port 8899, Verbindung an?
 - Hast du danach die Netzwerkeinstellungen in der Hersteller-App gespeichert?
 - Zeigt der Hostname auf deinen Server, und ist er DNS only?
+- Hat sich die öffentliche IP-Adresse des Servers geändert? Der Wechselrichter nutzt die alte,
+  bis er neu startet oder seine Netzwerkeinstellungen neu gespeichert werden; siehe
+  [Voraussetzungen](#voraussetzungen).
 - Ist TCP 8899 offen? Von außen: `nc -vz portal.example.org 8899`.
 
 **Die Live-Ansicht bleibt bei „Warte auf Daten …“ oder friert ein.** Der Proxy puffert den

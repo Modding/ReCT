@@ -6,6 +6,8 @@ import os
 import sys
 import struct
 import tempfile
+import threading
+import time
 from datetime import date, datetime
 from pathlib import Path
 
@@ -19,8 +21,8 @@ from rctclient.registry import REGISTRY  # noqa: E402
 from rctclient.types import Command  # noqa: E402
 from rctclient.utils import encode_value  # noqa: E402
 
-from rect import apikeys, config, live, plant  # noqa: E402
-from rect.__main__ import bootstrap_admin  # noqa: E402
+from rect import apikeys, backup, config, live, plant  # noqa: E402
+from rect.__main__ import adopt_old_data, bootstrap_admin, watchdog  # noqa: E402
 from rect.db import Database  # noqa: E402
 from rect.ingest import Connection  # noqa: E402
 from rect.web import export_limiter, login_limiter, make_app  # noqa: E402
@@ -1320,6 +1322,66 @@ async def main():
     check(len(sent2) == 1 and sent2[0][0].endswith(" 2025"), f"yearly report {sent2}")
     check(db.one("SELECT COUNT(*) AS n FROM notify_state WHERE sn = ? AND kind LIKE 'report:%'", inv5.sn)["n"] <= 2,
           "old report markers removed")
+
+    # health check and watchdog
+    async with TestClient(TestServer(make_app(db, hub))) as anon:
+        hub.last_tick = time.monotonic()
+        r = await anon.get("/health")
+        check(r.status == 200 and await r.text() == "ok", "health ok without login")
+        hub.last_tick = time.monotonic() - 61
+        check((await anon.get("/health")).status == 503, "health 503 when the hub stands still")
+    exits = []
+    hub.last_tick = time.monotonic()
+    dog = threading.Thread(target=watchdog, args=(hub, 0.5, 0.05, exits.append), daemon=True)
+    dog.start()
+    for _ in range(10):
+        await asyncio.sleep(0.1)
+        hub.last_tick = time.monotonic()
+    check(exits == [] and dog.is_alive(), "watchdog leaves a running server alone")
+    await asyncio.to_thread(dog.join, 5)
+    check(exits == [1], f"watchdog ends a stalled server {exits}")
+
+    # daily backup
+    folder = config.DATA_DIR / "backup"
+    at = datetime(2026, 1, 5, 1, 59, tzinfo=config.TZ)
+    check(not backup.due(folder, at) and backup.due(folder, at.replace(hour=2)), "backup due from 2:00")
+    folder.mkdir()
+    (folder / "rect-2026-01-01.db.tmp").write_bytes(b"aborted")
+    (folder / "notes.db").write_bytes(b"not ours")
+    for d in range(1, 6):
+        done = await asyncio.to_thread(backup.run, db.path, folder, date(2026, 1, d), 3)
+    check(sorted(p.name for p in folder.iterdir()) == ["notes.db", "rect-2026-01-03.db", "rect-2026-01-04.db", "rect-2026-01-05.db"],
+          "three newest backups kept, leftover removed, other files untouched")
+    check(not backup.due(folder, at.replace(hour=23)), "one backup per day")
+    copy = Database.reader(done)
+    same = all(copy.one(f"SELECT COUNT(*) AS n FROM {tb}")["n"] == db.one(f"SELECT COUNT(*) AS n FROM {tb}")["n"] > 0
+               for tb in ("users", "samples", "daily"))
+    copy.close()
+    check(same, "backup of the open database is complete")
+    broken = config.DATA_DIR / "broken.db"
+    broken.write_bytes(b"no database" * 1000)
+    try:
+        backup.run(broken, folder, date(2026, 1, 6), 3)
+        failed = False
+    except Exception:
+        failed = True
+    check(failed and len(backup.existing(folder)) == 3 and not list(folder.glob("*.tmp*")), "failed backup leaves nothing and deletes nothing")
+
+    # data of the former Docker volume
+    old, new = Path(tempfile.mkdtemp()), Path(tempfile.mkdtemp())
+    check(not adopt_old_data(old, new) and not list(new.iterdir()), "empty old volume ignored")
+    old_db = Database(old / "rect.db")
+    old_db.set_setting("marker", "old")  # still in the -wal file: the connection stays open
+    (old / "brand").mkdir()
+    (old / "brand" / "logo.png").write_bytes(b"logo")
+    check(adopt_old_data(old, new) and (new / "brand" / "logo.png").read_bytes() == b"logo", "old volume copied")
+    new_db = Database(new / "rect.db")
+    check(new_db.setting("marker") == "old", "copied database complete including its journal")
+    new_db.set_setting("marker", "new")
+    check(not adopt_old_data(old, new) and new_db.setting("marker") == "new" and old_db.setting("marker") == "old",
+          "existing data never overwritten, old volume unchanged")
+    new_db.close()
+    old_db.close()
 
     i18n = Path(__file__).resolve().parent.parent / "static" / "assets" / "i18n"
 

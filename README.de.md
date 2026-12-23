@@ -46,7 +46,7 @@ Gespeichert wird wenig:
 - Tageswerte (Erzeugung, Verbrauch, Bezug, Einspeisung, Batterie) unbegrenzt.
 - Keine Rohdaten. `wifi.*` (enthält u. a. das WLAN-Passwort) wird verworfen.
 
-Etwa 30 KB pro Anlage und Tag, rund 10 MB pro Anlage und Jahr (SQLite im Volume `rect-data`).
+Etwa 30 KB pro Anlage und Tag, rund 10 MB pro Anlage und Jahr (SQLite im Ordner `data` neben der `docker-compose.yml`).
 
 ## Start
 
@@ -232,6 +232,9 @@ ausschalten: Sie fügen Skripte ein, die die Content-Security-Policy blockiert.
 
 ## Bekannte Grenzen
 
+- Der Server braucht eine feste öffentliche IP-Adresse (oder ein VPN): Nach allem, was bekannt ist,
+  bemerkt der Wechselrichter nicht, wenn sich die Adresse hinter dem Hostnamen ändert. DynDNS
+  ist deshalb nicht zuverlässig.
 - Das Protokoll hat keine Authentifizierung. Wer Seriennummern kennt, kann Daten für
   eine fremde Anlage an den Server schicken.
 - Fehler kommen als 128 Bit in `fault[0..3].flt`; Fehlernummer = Feld × 32 + Bit. Die
@@ -258,7 +261,7 @@ python server/tests/smoke_test.py   # Server: Frames, API, Koppeln, Sprachdateie
 python tools/redirect_test.py       # Umstell-Tool gegen einen nachgebauten Wechselrichter
 ```
 
-GitHub Actions führt beide bei jedem Push aus und baut das Docker-Image.
+GitHub Actions führt beide bei jedem Push aus, baut das Docker-Image und startet es.
 
 ## Lizenz
 

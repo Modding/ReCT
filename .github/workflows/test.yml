@@ -35,5 +35,33 @@ jobs:
         run: |
           node --check server/static/assets/app.js
           node --check server/static/sw.js
-      - name: Docker image builds
-        run: docker build -t rect-test server
+      - name: Container runs hardened, is healthy, writes a backup and stops cleanly
+        run: |
+          sed 's/^ADMIN_PASSWORD=$/ADMIN_PASSWORD=ci-password-1/' .env.example > .env
+          docker compose up -d --build
+          for i in $(seq 45); do
+            state=$(docker inspect -f '{{.State.Health.Status}}' "$(docker compose ps -q rect)")
+            [ "$state" = healthy ] && break; sleep 2
+          done
+          test "$state" = healthy
+          test "$(curl -fsS http://127.0.0.1:8021/health)" = ok
+          docker compose exec -T rect python -m rect.backup
+          docker compose exec -T rect sh -c 'ls -l /data/backup && touch /tmp/ok && ! touch /app/x'
+          docker compose stop
+          docker compose logs rect | grep 'rect: stopped'
+          sudo test -s data/rect.db
+          sudo sh -c 'ls data/backup/rect-*.db'
+      - name: Data of the old Docker volume is taken over
+        run: |
+          docker compose down
+          volume=$(docker volume ls -q | grep rect-data)
+          sudo python3 -c "import sqlite3; c = sqlite3.connect('data/rect.db'); c.execute(\"INSERT INTO settings VALUES ('marker', 'old')\"); c.commit()"
+          sudo cp -a data/. "$(docker volume inspect -f '{{.Mountpoint}}' "$volume")/"
+          sudo rm -r data
+          docker compose up -d
+          for i in $(seq 30); do curl -fsS http://127.0.0.1:8021/health && break; sleep 1; done
+          docker compose logs rect | grep 'data copied'
+          sudo python3 -c "import sqlite3; assert sqlite3.connect('data/rect.db').execute(\"SELECT value FROM settings WHERE key = 'marker'\").fetchone() == ('old',)"
+      - name: Container log
+        if: always()
+        run: docker compose logs; docker compose down -v
