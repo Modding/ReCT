@@ -79,7 +79,8 @@ RETRY_AFTER_S = 300  # after an interrupted import
 REQUEST_PAUSE_S = 0.3  # keep the load on the inverter low
 MAX_PAGES = 4  # requests per 5-minute log and day; a day can span two days of the log
 EMPTY_DAYS_STOP = 2  # the 5-minute log ends after this many days without entries
-GAP_DAYS = 7  # gaps in recorded data are filled this far back
+GAP_DAYS = 28  # gaps in recorded data are filled this far back
+GAP_TRIES = 3  # a gap is asked for this often, also across restarts; the log may not have it
 GAP_CHECK_S = 600  # at most this often per inverter
 MAX_DAY_REQUESTS = 40  # per day log, 288 days each
 MIN_TS = int(datetime(2015, 1, 1, tzinfo=timezone.utc).timestamp())  # unset entries carry the year 2000
@@ -89,7 +90,6 @@ MAX_WH = 2_000_000
 running: dict[str, bool] = {}  # serial number -> import past its start delay
 retry_at: dict[str, float] = {}  # serial number -> monotonic time of the next try after an interruption
 next_gap_check: dict[str, float] = {}  # serial number -> monotonic time
-tried: dict[str, set[int]] = {}  # serial number -> buckets already asked for; the log may not have them
 
 _copy_lock = asyncio.Lock()
 
@@ -399,16 +399,17 @@ def store_samples(hub: Hub, inv: Inverter, logs: dict[str, dict[int, float]], st
 
 def missing_buckets(hub: Hub, inv: Inverter, now: float | None = None) -> list[int]:
     """5-minute buckets without a value since the inverter was registered, at most GAP_DAYS back,
-    leaving out those asked for already. The running and the previous bucket may still be open."""
+    leaving out those asked for GAP_TRIES times. The running and the previous bucket may still be open."""
     row = hub.db.one("SELECT first_seen FROM inverters WHERE sn = ?", inv.sn)
     if row is None:
         return []
     now = time.time() if now is None else now
-    start = max(int(row["first_seen"]), int(now - GAP_DAYS * 86400))
+    start = max(int(row["first_seen"]), int(now - min(GAP_DAYS, config.RETENTION_DAYS - 1) * 86400))
     start = -(-start // BUCKET_S) * BUCKET_S  # first whole bucket
     end = (int(now) // BUCKET_S - 1) * BUCKET_S
     have = {r["ts"] for r in hub.db.q("SELECT ts FROM samples WHERE sn = ? AND ts >= ? AND ts < ?", inv.sn, start, end)}
-    done = tried[inv.sn] = {b for b in tried.get(inv.sn, set()) if b >= start}
+    hub.db.run("DELETE FROM gap_tries WHERE sn = ? AND ts < ?", inv.sn, start)
+    done = {r["ts"] for r in hub.db.q("SELECT ts FROM gap_tries WHERE sn = ? AND tries >= ?", inv.sn, GAP_TRIES)}
     return [b for b in range(start, end, BUCKET_S) if b not in have and b not in done]
 
 
@@ -418,6 +419,22 @@ def gaps_due(hub: Hub, inv: Inverter) -> bool:
         return False
     next_gap_check[inv.sn] = time.monotonic() + GAP_CHECK_S
     return bool(missing_buckets(hub, inv))
+
+
+def count_tries(hub: Hub, sn: str, first: int, last: int) -> None:
+    """Counts one try for the buckets first..last that still have no value."""
+    db = hub.db
+    have = {r["ts"] for r in db.q("SELECT ts FROM samples WHERE sn = ? AND ts >= ? AND ts <= ?", sn, first, last)}
+    db.run("BEGIN")
+    try:
+        for bucket in range(first, last + BUCKET_S, BUCKET_S):
+            if bucket not in have:
+                db.run("INSERT INTO gap_tries (sn, ts, tries) VALUES (?, ?, 1) "
+                       "ON CONFLICT(sn, ts) DO UPDATE SET tries = tries + 1", sn, bucket)
+        db.run("COMMIT")
+    except BaseException:
+        db.run("ROLLBACK")
+        raise
 
 
 def _runs(buckets: list[int]) -> list[tuple[int, int]]:
@@ -440,13 +457,14 @@ async def fill_gaps(read_log: ReadLog, hub: Hub, inv: Inverter) -> int:
         for first, last in _runs(missing_buckets(hub, inv)):
             # an entry at T is the mean of (T - 300, T], so it belongs to bucket T - 300
             logs = await read_day(read_log, inv, first, last + BUCKET_S)
-            tried.setdefault(sn, set()).update(range(first, last + BUCKET_S, BUCKET_S))
             if logs.get("pv1"):
                 added += store_samples(hub, inv, logs, first, last + BUCKET_S, mark=False)
+            count_tries(hub, sn, first, last)
         if added:
             log.info("%s: %d missing 5-minute values filled from the inverter's log", sn, added)
         return added
     except (asyncio.TimeoutError, ConnectionError, OSError) as exc:
+        next_gap_check.pop(sn, None)  # the connection ended: the next one checks right away
         log.info("%s: filling gaps interrupted (%s); tries again later", sn, type(exc).__name__)
         return 0
 

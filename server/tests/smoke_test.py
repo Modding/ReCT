@@ -754,6 +754,7 @@ async def main():
         await notifier.check()
         check(sent == [], "active faults not repeated")
         inv.values["net.soc_av"] = (0.1, _time.time())
+        inv.slaves = {k: (record, _time.time()) for k, (record, _) in inv.slaves.items()}  # still fresh on a slow computer
         await notifier.check()
         check(len(sent) == 2 and "10 %" in sent[0][2], f"battery low notified {sent[:1]}")
         sent.clear()
@@ -1139,6 +1140,23 @@ async def main():
     check(len([1 for c, _ in seen[before:] if c == Command.WRITE]) == 0, "filled or tried gaps not asked for again")
     responder.cancel()
     w9.close()
+
+    # gaps the log does not have are given up after some tries, also across restarts (stored in the database)
+    sn7 = "0000A000000097"
+    db.run("INSERT INTO inverters (sn, first_seen, last_seen) VALUES (?, ?, ?)", sn7, t_now - 40 * 86400, t_now)
+    inv7, left = live.Inverter(hub, sn7), []
+    left.append(len(history.missing_buckets(hub, inv7)))
+    check(28 * 288 - 3 <= left[0] <= 28 * 288, f"gaps of 28 days found ({left[0]})")
+    db.run("UPDATE inverters SET first_seen = ? WHERE sn = ?", t_now - 7200, sn7)
+    async def broken_log(oid, ts):
+        raise ConnectionResetError
+    history.next_gap_check[sn7] = _time.monotonic() + 600
+    await history.fill_gaps(broken_log, hub, inv7)
+    check(sn7 not in history.next_gap_check, "interrupted gap filling continues with the next connection")
+    for _ in range(3):
+        left.append(len(history.missing_buckets(hub, inv7)))
+        await history.fill_gaps(lambda oid, ts: asyncio.sleep(0, {}), hub, inv7)
+    check(left[1] == left[2] == left[3] > 0 and history.missing_buckets(hub, inv7) == [], f"unfillable gaps given up after three tries {left}")
 
     # the clock of an inverter: local time, set one hour wrong
     from datetime import timezone
