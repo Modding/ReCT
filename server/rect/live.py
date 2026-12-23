@@ -61,6 +61,10 @@ DAILY_FIELDS = ("pv_wh", "ext_wh", "house_wh", "import_wh", "export_wh", "charge
 
 SLAVE_DATA = "net.slave_data"
 SLAVE_RECORD_LEN = 108
+# The inverter's own clock, read on request: its wall-clock time encoded as Unix time. Its logs carry
+# times of this clock, not UTC (see ingest.py, start_import).
+CLOCK = "flash_rtc.time_stamp"
+CLOCK_STEP_S = 900  # time zones differ by multiples of 15 minutes; the rest is drift
 # Read from each slave through the master: its PV power per input.
 SLAVE_PV_NAMES = ("dc_conv.dc_conv_struct[0].p_dc_lp", "dc_conv.dc_conv_struct[1].p_dc_lp")
 
@@ -227,6 +231,13 @@ class Inverter:
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             return None
         return float(value)
+
+    def clock_offset(self) -> int | None:
+        """Seconds the inverter's clock is ahead of UTC, to the nearest quarter hour; None while unknown."""
+        value, received = self.values.get(CLOCK, (None, 0.0))
+        if isinstance(value, bool) or not isinstance(value, int):
+            return None
+        return round((value - received) / CLOCK_STEP_S) * CLOCK_STEP_S
 
     def online(self, now: float | None = None) -> bool:
         return bool(self.last_seen) and (now or time.time()) - self.last_seen < OFFLINE_S

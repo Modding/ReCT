@@ -355,9 +355,6 @@ async def fill_gaps(read_log: ReadLog, hub: Hub, inv: Inverter) -> int:
     except (asyncio.TimeoutError, ConnectionError, OSError) as exc:
         log.info("%s: filling gaps interrupted (%s); tries again later", sn, type(exc).__name__)
         return 0
-    except asyncio.CancelledError:
-        next_gap_check.pop(sn, None)  # the connection ended: the next one checks right away
-        raise
 
 
 async def import_days(read_log: ReadLog, hub: Hub, inv: Inverter) -> int:

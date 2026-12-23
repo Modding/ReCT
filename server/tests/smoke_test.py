@@ -985,6 +985,12 @@ async def main():
                 points.append((946857599, 1.0))  # unset entry from the year 2000
         return struct.pack(">I", until) + b"".join(struct.pack(">If", t, v) for t, v in points)
 
+    clock_id = REGISTRY.get_by_name(live.CLOCK).object_id
+    clock_ahead = [2 * 3600 + 40]  # two hours and some drift
+
+    def clock_frame() -> bytes:
+        return make_frame(Command.RESPONSE, clock_id, struct.pack(">I", int(time.time()) + clock_ahead[0]))
+
     async def fake_inverter(reader, w):
         fr = _RF()
         while True:
@@ -996,6 +1002,8 @@ async def main():
                 used = fr.consume(buf)
                 if fr.complete():
                     seen.append((fr.command, fr.id))
+                    if fr.command == Command.READ and fr.id == clock_id:
+                        w.write(clock_frame())
                     if fr.command == Command.WRITE and fr.id in history.ALLOWED_IDS:
                         until = struct.unpack(">i", bytes(fr.data))[0]
                         name = REGISTRY.get_by_id(fr.id).name
@@ -1037,6 +1045,11 @@ async def main():
         check((await admin.post("/api/admin/inverters/0000X/history", json={})).status == 404, "import of unknown inverter refused")
         async with TestClient(TestServer(make_app(db, hub))) as anon:
             check((await anon.post(f"/api/admin/inverters/{sn9}/history", json={})).status in (401, 403), "import needs admin")
+    await asyncio.sleep(0.5)
+    check(hub.get(sn9).clock_offset() == 7200, f"clock of the inverter read ({hub.get(sn9).clock_offset()} s ahead)")
+    check(not any(c == Command.WRITE for c, _ in seen), "no import while the clock is not UTC")
+    clock_ahead[0] = 40
+    w9.write(clock_frame())
     for _ in range(400):  # same connection: the inverter keeps it open while ReCT polls
         await asyncio.sleep(0.1)
         if history.state(hub, sn9)["last_done"]:

@@ -255,6 +255,10 @@ unverändert; auch der laufende Tag wird gefüllt, bis auf die zwei jüngsten 5-
 Was das Log nicht hat (z. B. der Wechselrichter war aus), fragt ReCT bis zum nächsten Neustart
 nicht erneut an. Bei Master/Slave-Anlagen fehlen in gefüllten Lücken PV und Batterie der Slaves.
 
+- **Derzeit angehalten**, wenn die Uhr des Wechselrichters nicht auf UTC steht, und das ist der
+  Normalfall: Die Logs tragen die Zeit dieser Uhr, und ReCT rechnet sie noch nicht um. ReCT
+  liest die Uhr alle 5 Minuten; im Log steht `inverter clock is … h from UTC`. Angeforderte
+  Importe starten später.
 - Ein Log wird mit einem WRITE-Befehl gelesen, der nur einen Zeitstempel trägt, gesendet an
   eine der `logger.*_log_ts`-IDs. Das wählt aus, was gelesen wird, und ändert keine
   Einstellung. An andere IDs schickt ReCT keine WRITE-Befehle; der Code lehnt sie ab.
