@@ -4,6 +4,10 @@ updates:
     directory: /server
     schedule:
       interval: weekly
+  - package-ecosystem: pip
+    directory: /server/tests
+    schedule:
+      interval: weekly
   - package-ecosystem: docker
     directory: /server
     schedule:

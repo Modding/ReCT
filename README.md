@@ -253,10 +253,11 @@ serves old files.
 ```sh
 pip install -r server/requirements.txt
 python server/tests/smoke_test.py   # server: frames, API, pairing, language files
+python server/tests/browser_test.py # web app in a browser (needs server/tests/requirements.txt)
 python tools/redirect_test.py       # redirect tool against a fake inverter
 ```
 
-GitHub Actions runs both on every push, builds the Docker image and starts it.
+GitHub Actions runs all of them on every push, builds the Docker image and starts it.
 
 ## License
 

@@ -20,6 +20,7 @@ const state = {
   source: null,
   day: localDate(new Date()),
   month: localDate(new Date()).slice(0, 7),
+  year: new Date().getFullYear(),
   detailsFilter: "",
   eco: { mode: "month", period: localDate(new Date()).slice(0, 7) },
   fc: { day: 0, year: new Date().getFullYear() },
@@ -696,7 +697,8 @@ function dayChart(data) {
     svg += `<text x="${PAD.l - 4}" y="${y(t) + 3}" class="tick" text-anchor="end">${F1.format(t)}</text>`;
   }
   for (let h = 0; h <= 24; h += 6) {
-    const xs = x(data.start + h * 3600);
+    // days with a clock change have 23 or 25 hours; the change is at night, before 6:00
+    const xs = x(h === 0 ? data.start : data.end - (24 - h) * 3600);
     svg += `<text x="${xs}" y="${CH - 6}" class="tick" text-anchor="middle">${h}:00</text>`;
   }
   svg += `<text x="4" y="10" class="tick">${t("common.kw")}</text>`;
@@ -713,23 +715,13 @@ function dayChart(data) {
     <p class="hint muted">${t("history.hint_grid")}${hasBattery ? ` ${t("history.hint_battery")}` : ""}</p>`;
 }
 
-function monthChart(data) {
-  const idx = Object.fromEntries(data.fields.map((f, i) => [f, i]));
-  const byDay = Object.fromEntries(data.rows.map((r) => [r[idx.day], r]));
-  const [year, month] = data.month.split("-").map(Number);
-  const days = new Date(year, month, 0).getDate();
-  const totals = Object.fromEntries(data.fields.slice(1).map((f) => [f, 0]));
-  for (const r of data.rows) for (const f of data.fields.slice(1)) totals[f] += r[idx[f]] || 0;
-  if (!data.rows.length) return `<p class="muted center">${t("history.no_month")}</p>`;
-
-  const values = [];
-  for (let d = 1; d <= days; d++) {
-    const r = byDay[`${data.month}-${String(d).padStart(2, "0")}`];
-    values.push(r ? [(r[idx.pv_wh] || 0) / 1000, (r[idx.house_wh] || 0) / 1000] : [0, 0]);
-  }
-  const ticks = niceTicks(0, Math.max(...values.flat(), 0.1));
+// Bars for generation and consumption; each slot opens the period behind it.
+// slots: { label, title, pv, house, prev, action, value }, energy in Wh; pv null: no data.
+function energyChart(slots) {
+  const hasPrev = slots.some((s) => s.prev != null);
+  const ticks = niceTicks(0, Math.max(...slots.flatMap((s) => [s.pv, s.house, s.prev]).map((v) => (v || 0) / 1000), 0.1));
   const yMax = ticks[ticks.length - 1];
-  const slot = (CW - PAD.l - 6) / days;
+  const slot = (CW - PAD.l - 6) / slots.length;
   const y = (v) => CH - PAD.b - (v / yMax) * (CH - PAD.t - PAD.b);
   let svg = `<svg viewBox="0 0 ${CW} ${CH}" class="chart">`;
   for (const t of ticks) {
@@ -737,63 +729,131 @@ function monthChart(data) {
     svg += `<text x="${PAD.l - 4}" y="${y(t) + 3}" class="tick" text-anchor="end">${F0.format(t)}</text>`;
   }
   svg += `<text x="4" y="10" class="tick">${t("common.kwh")}</text>`;
-  values.forEach(([pv, house], i) => {
+  const pad = Math.max(0.5, slot > 20 ? slot * 0.12 : 0.5);
+  const w = Math.min(28, Math.max(1, slot / 2 - pad - 0.5));
+  slots.forEach((s, i) => {
     const x0 = PAD.l + i * slot;
-    const w = Math.max(1, slot / 2 - 1);
-    svg += `<rect x="${x0 + 0.5}" y="${y(pv)}" width="${w}" height="${CH - PAD.b - y(pv)}" class="col s-pv"/>`;
-    svg += `<rect x="${x0 + 0.5 + w}" y="${y(house)}" width="${w}" height="${CH - PAD.b - y(house)}" class="col s-house"/>`;
-    if ((i + 1) % 5 === 0 || i === 0) {
-      svg += `<text x="${x0 + slot / 2}" y="${CH - 6}" class="tick" text-anchor="middle">${i + 1}</text>`;
+    const mid = x0 + slot / 2;
+    let bars = "";
+    if (s.pv != null) {
+      const pv = s.pv / 1000;
+      const house = (s.house || 0) / 1000;
+      bars += `<rect x="${mid - w}" y="${y(pv)}" width="${w}" height="${CH - PAD.b - y(pv)}" class="col s-pv"/>`;
+      bars += `<rect x="${mid}" y="${y(house)}" width="${w}" height="${CH - PAD.b - y(house)}" class="col s-house"/>`;
     }
+    if (s.prev != null) bars += `<line x1="${mid - w - 1}" x2="${mid + 1}" y1="${y(s.prev / 1000)}" y2="${y(s.prev / 1000)}" class="prev-line"/>`;
+    if (s.pv != null) {
+      const text = `${s.title}: ${t("history.generation")} ${kwh(s.pv)} ${t("common.kwh")}, ${t("history.consumption")} ${kwh(s.house)} ${t("common.kwh")}`;
+      svg += `<g class="slot" role="button" tabindex="0" data-action="${s.action}" data-value="${esc(s.value)}" aria-label="${esc(text)}"><title>${esc(text)}</title>
+        <rect x="${x0}" y="${PAD.t}" width="${slot}" height="${CH - PAD.t}" class="slot-area"/>${bars}</g>`;
+    } else svg += bars;
+    if (s.label) svg += `<text x="${mid}" y="${CH - 6}" class="tick" text-anchor="middle">${esc(s.label)}</text>`;
   });
   svg += `</svg>`;
-  const autarky = totals.house_wh > 0 ? Math.max(0, 100 * (1 - totals.import_wh / totals.house_wh)) : null;
-  const tiles = [
-    ["generation", kwh(totals.pv_wh)],
-    ["consumption", kwh(totals.house_wh)],
-    ["import", kwh(totals.import_wh)],
-    ["export", kwh(totals.export_wh)],
-    ["autarky", autarky == null ? "–" : F0.format(autarky), "%"],
-  ];
-  return `${svg}
-    <div class="legend"><span class="legend-item"><i class="swatch s-pv"></i>${t("history.generation")}</span><span class="legend-item"><i class="swatch s-house"></i>${t("history.consumption")}</span></div>
-    <div class="tiles">${tiles
-      .map(([key, v, u = t("common.kwh")]) => `<div class="tile"><span class="tile-label">${t(`today.${key}`)}</span><span class="tile-value">${v} <small>${u}</small></span></div>`)
-      .join("")}</div>`;
+  const legend = [["s-pv", "generation"], ["s-house", "consumption"], ...(hasPrev ? [["s-prev", "prev_generation"]] : [])];
+  return `${svg}<div class="legend">${legend
+    .map(([cls, key]) => `<span class="legend-item"><i class="swatch ${cls}"></i>${t(`history.${key}`)}</span>`)
+    .join("")}</div>`;
 }
 
-async function renderHistory() {
+// Rows of the server as objects with their totals.
+function energyRows(data) {
+  return data.rows.map((r) => Object.fromEntries(data.fields.map((f, i) => [f, r[i]])));
+}
+
+function energyTiles(rows) {
+  const sum = (field) => rows.reduce((a, r) => a + (r[field] || 0), 0);
+  const house = sum("house_wh");
+  const autarky = house > 0 ? Math.max(0, 100 * (1 - sum("import_wh") / house)) : null;
+  const unit = t("common.kwh");
+  return `<div class="tiles">
+    ${tileHtml(t("today.generation"), kwh(sum("pv_wh")), unit)}
+    ${tileHtml(t("today.consumption"), kwh(house), unit)}
+    ${tileHtml(t("today.import"), kwh(sum("import_wh")), unit)}
+    ${tileHtml(t("today.export"), kwh(sum("export_wh")), unit)}
+    ${tileHtml(t("today.autarky"), autarky == null ? "–" : F0.format(autarky), "%")}</div>`;
+}
+
+function monthChart(data) {
+  const rows = energyRows(data);
+  if (!rows.length) return `<p class="muted center">${t("history.no_month")}</p>`;
+  const byDay = Object.fromEntries(rows.map((r) => [r.day, r]));
+  const [year, month] = data.month.split("-").map(Number);
+  const slots = Array.from({ length: new Date(year, month, 0).getDate() }, (_, i) => {
+    const day = `${data.month}-${String(i + 1).padStart(2, "0")}`;
+    const r = byDay[day];
+    return { label: i === 0 || (i + 1) % 5 === 0 ? String(i + 1) : "", title: dayLabel(day), action: "open-day", value: day,
+      pv: r ? r.pv_wh || 0 : null, house: r && r.house_wh };
+  });
+  return energyChart(slots) + energyTiles(rows);
+}
+
+function yearChart(data, year) {
+  const byMonth = Object.fromEntries(energyRows(data).map((r) => [r.month, r]));
+  const rows = Object.values(byMonth).filter((r) => r.month.startsWith(`${year}-`));
+  if (!rows.length) return `<p class="muted center">${t("history.no_year")}</p>`;
+  const slots = Array.from({ length: 12 }, (_, i) => {
+    const mm = String(i + 1).padStart(2, "0");
+    const r = byMonth[`${year}-${mm}`];
+    const prev = byMonth[`${year - 1}-${mm}`];
+    const name = (style) => new Date(year, i, 1).toLocaleDateString(t("locale"), { month: style });
+    return { label: name("short").slice(0, 3), title: `${name("long")} ${year}`, action: "open-month", value: `${year}-${mm}`,
+      pv: r ? r.pv_wh || 0 : null, house: r && r.house_wh, prev: prev ? prev.pv_wh || 0 : null };
+  });
+  return energyChart(slots) + energyTiles(rows);
+}
+
+function yearsChart(data) {
+  const years = {};
+  for (const r of energyRows(data)) (years[r.month.slice(0, 4)] ||= []).push(r);
+  const sum = (rows, field) => rows.reduce((a, r) => a + (r[field] || 0), 0);
+  const slots = Object.entries(years).sort().map(([year, rows]) => (
+    { label: year, title: year, action: "open-year", value: year, pv: sum(rows, "pv_wh"), house: sum(rows, "house_wh") }));
+  if (!slots.length) return `<p class="muted center">${t("history.no_year")}</p>`;
+  return energyChart(slots) + energyTiles(energyRows(data));
+}
+
+async function renderHistory(focus) {
   const [year, month] = state.month.split("-").map(Number);
   const monthName = new Intl.DateTimeFormat(t("locale"), { month: "long", year: "numeric" }).format(new Date(year, month - 1, 1));
-  content().innerHTML = `
-    <section class="card">
+  const step = (kind, title) => `
       <div class="card-head">
-        <button class="icon-btn" data-action="day-step" data-step="-1" aria-label="${esc(t("history.prev_day"))}">‹</button>
-        <input type="date" value="${state.day}" data-change="day" aria-label="${esc(t("history.day"))}">
-        <button class="icon-btn" data-action="day-step" data-step="1" aria-label="${esc(t("history.next_day"))}">›</button>
-      </div>
-      <div id="day-chart" class="muted center">${t("common.loading")}</div>
-    </section>
-    <section class="card">
-      <div class="card-head">
-        <button class="icon-btn" data-action="month-step" data-step="-1" aria-label="${esc(t("history.prev_month"))}">‹</button>
-        <strong>${esc(monthName)}</strong>
-        <button class="icon-btn" data-action="month-step" data-step="1" aria-label="${esc(t("history.next_month"))}">›</button>
-      </div>
-      <div id="month-chart" class="muted center">${t("common.loading")}</div>
+        <button class="icon-btn" data-action="${kind}-step" data-step="-1" aria-label="${esc(t(`history.prev_${kind}`))}">‹</button>
+        ${title}
+        <button class="icon-btn" data-action="${kind}-step" data-step="1" aria-label="${esc(t(`history.next_${kind}`))}">›</button>
+      </div>`;
+  const card = (kind, head) => `
+    <section class="card">${head}
+      <div id="${kind}-chart" class="muted center">${t("common.loading")}</div>
     </section>`;
+  const parts = ["day", "month", "year", "years"];
+  // Stepping keeps the old charts, faded, until the new ones are there, so the page does not jump.
+  const old = Object.fromEntries(parts.map((k) => [k, document.getElementById(`${k}-chart`)?.innerHTML]));
+  content().innerHTML =
+    card("day", step("day", `<input type="date" value="${state.day}" data-change="day" aria-label="${esc(t("history.day"))}">`)) +
+    card("month", step("month", `<strong>${esc(monthName)}</strong>`)) +
+    card("year", step("year", `<strong>${state.year}</strong>`)) +
+    card("years", `<div class="card-head"><strong>${t("history.all_years")}</strong></div>`);
+  const show = (kind, html) => {
+    const el = document.getElementById(`${kind}-chart`);
+    el.className = "";
+    el.innerHTML = html;
+    return el;
+  };
+  for (const kind of parts) if (old[kind] != null) show(kind, old[kind]).className = "stale";
+  if (focus) document.getElementById(`${focus}-chart`).closest(".card").scrollIntoView({ behavior: "smooth", block: "start" });
   const sn = encodeURIComponent(state.sn);
-  const [day, monthData] = await Promise.all([
+  const wanted = [state.sn, state.day, state.month, state.year].join();
+  const [day, monthData, months] = await Promise.all([
     api(`/api/inverters/${sn}/day?date=${state.day}`),
     api(`/api/inverters/${sn}/month?month=${state.month}`),
+    api(`/api/inverters/${sn}/months`),
   ]);
-  if (state.view !== "history") return;
-  const dayEl = document.getElementById("day-chart");
-  const monthEl = document.getElementById("month-chart");
-  dayEl.className = "";
-  monthEl.className = "";
-  dayEl.innerHTML = dayChart(day);
-  monthEl.innerHTML = monthChart(monthData);
+  if (state.view !== "history" || wanted !== [state.sn, state.day, state.month, state.year].join()) return;
+  show("day", dayChart(day));
+  show("month", monthChart(monthData));
+  show("year", yearChart(months, state.year));
+  show("years", yearsChart(months));
 }
 
 // ---------------------------------------------------------------- details
@@ -2076,6 +2136,22 @@ const actions = {
     state.month = localDate(d).slice(0, 7);
     renderHistory().catch((err) => toast(err.message));
   },
+  "year-step"(el) {
+    state.year += Number(el.dataset.step);
+    return renderHistory();
+  },
+  "open-day"(el) {
+    state.day = el.dataset.value;
+    return renderHistory("day");
+  },
+  "open-month"(el) {
+    state.month = el.dataset.value;
+    return renderHistory("month");
+  },
+  "open-year"(el) {
+    state.year = Number(el.dataset.value);
+    return renderHistory("year");
+  },
   async "history-import"(el) {
     if (!confirm(t("history_import.confirm"))) return;
     await api(`/api/admin/inverters/${encodeURIComponent(el.dataset.sn)}/history`, { method: "POST", body: {} });
@@ -2248,6 +2324,14 @@ document.addEventListener("click", (event) => {
     }
     return;
   }
+  event.preventDefault();
+  Promise.resolve(actions[el.dataset.action](el)).catch((err) => toast(err.message));
+});
+
+// Bars of a chart are no real buttons: Enter and Space need a hand.
+document.addEventListener("keydown", (event) => {
+  const el = event.target.closest?.("g[data-action]");
+  if (!el || (event.key !== "Enter" && event.key !== " ")) return;
   event.preventDefault();
   Promise.resolve(actions[el.dataset.action](el)).catch((err) => toast(err.message));
 });

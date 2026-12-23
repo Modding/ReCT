@@ -1,0 +1,2 @@
+# Only for browser_test.py
+playwright==1.66.1

@@ -65,3 +65,17 @@ jobs:
       - name: Container log
         if: always()
         run: docker compose logs; docker compose down -v
+
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: |
+          pip install -r server/requirements.txt -r server/tests/requirements.txt
+          playwright install --with-deps --only-shell chromium
+      - name: Web app in a browser
+        run: python -B server/tests/browser_test.py

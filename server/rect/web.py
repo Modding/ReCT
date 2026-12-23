@@ -659,6 +659,13 @@ def month_data(db: Database, sn: str, month: str) -> dict:
     return {"month": month, "fields": ["day", *DAILY_FIELDS], "rows": [list(r) for r in rows]}
 
 
+def months_data(db: Database, sn: str) -> dict:
+    """Totals of every month with data, for the year view."""
+    sums = ", ".join(f"SUM({f})" for f in DAILY_FIELDS)
+    rows = db.q(f"SELECT SUBSTR(day, 1, 7) AS month, {sums} FROM daily WHERE sn = ? GROUP BY month ORDER BY month", sn)
+    return {"fields": ["month", *DAILY_FIELDS], "rows": [list(r) for r in rows]}
+
+
 async def day_history(request: web.Request) -> web.Response:
     inv = inverter_for(request, require_user(request))
     return web.json_response(day_data(request.app[DB], inv.sn, request.query.get("date", "")))
@@ -667,6 +674,11 @@ async def day_history(request: web.Request) -> web.Response:
 async def month_history(request: web.Request) -> web.Response:
     inv = inverter_for(request, require_user(request))
     return web.json_response(month_data(request.app[DB], inv.sn, request.query.get("month", "")))
+
+
+async def months_history(request: web.Request) -> web.Response:
+    inv = inverter_for(request, require_user(request))
+    return web.json_response(months_data(request.app[DB], inv.sn))
 
 
 # -- data export --------------------------------------------------------------
@@ -1490,6 +1502,7 @@ def make_app(
     r.add_get("/api/inverters/{sn}/details", details)
     r.add_get("/api/inverters/{sn}/day", day_history)
     r.add_get("/api/inverters/{sn}/month", month_history)
+    r.add_get("/api/inverters/{sn}/months", months_history)
     r.add_get("/api/inverters/{sn}/users", shared_users)
     r.add_post("/api/inverters/{sn}/share", share)
     r.add_get("/api/export", export_data)
