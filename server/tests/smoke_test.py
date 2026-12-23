@@ -754,6 +754,7 @@ async def main():
         await notifier.check()
         check(sent == [], "active faults not repeated")
         inv.values["net.soc_av"] = (0.1, _time.time())
+        inv.slaves = {k: (record, _time.time()) for k, (record, _) in inv.slaves.items()}  # still fresh on a slow computer
         await notifier.check()
         check(len(sent) == 2 and "10 %" in sent[0][2], f"battery low notified {sent[:1]}")
         sent.clear()
