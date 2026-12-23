@@ -113,6 +113,13 @@ The dotted line is the SOC with its own scale on the right.
   battery.
 
 **Month.** Bars per day for generation and consumption, below them the totals of the month.
+Click a day to open it above.
+
+**Year.** The same per month. A line across the bar shows the generation of the same month one
+year before. Click a month to open it.
+
+**All years.** One pair of bars per year with the totals since the first day. Click a year to
+open it.
 
 The operator decides how long the 5-minute values are kept (365 days by default). Day totals
 are kept without limit.

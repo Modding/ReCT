@@ -115,6 +115,13 @@ Auf dem Computer ist dieselbe Ansicht breiter:
   Slaves.
 
 **Monat.** Balken je Tag für Erzeugung und Verbrauch, darunter die Summen des Monats.
+Ein Klick auf einen Tag öffnet ihn oben.
+
+**Jahr.** Dasselbe je Monat. Ein Strich über dem Balken zeigt die Erzeugung im gleichen Monat des
+Vorjahrs. Ein Klick auf einen Monat öffnet ihn.
+
+**Alle Jahre.** Ein Balkenpaar je Jahr mit den Summen seit dem ersten Tag. Ein Klick auf ein Jahr
+öffnet es.
 
 Wie lange die 5-Minuten-Werte bleiben, legt der Betreiber fest (Standard 365 Tage).
 Tageswerte bleiben unbegrenzt.

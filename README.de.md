@@ -258,10 +258,11 @@ alte Dateien ausliefert.
 ```sh
 pip install -r server/requirements.txt
 python server/tests/smoke_test.py   # Server: Frames, API, Koppeln, Sprachdateien
+python server/tests/browser_test.py # Web-App im Browser (braucht server/tests/requirements.txt)
 python tools/redirect_test.py       # Umstell-Tool gegen einen nachgebauten Wechselrichter
 ```
 
-GitHub Actions führt beide bei jedem Push aus, baut das Docker-Image und startet es.
+GitHub Actions führt alle bei jedem Push aus, baut das Docker-Image und startet es.
 
 ## Lizenz
 
