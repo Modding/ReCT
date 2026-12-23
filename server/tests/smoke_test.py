@@ -1141,7 +1141,7 @@ async def main():
     w9.close()
 
     # gaps the log does not have are given up after some tries, also across restarts (stored in the database)
-    sn7 = "0000A000000007"
+    sn7 = "0000A000000097"
     db.run("INSERT INTO inverters (sn, first_seen, last_seen) VALUES (?, ?, ?)", sn7, t_now - 40 * 86400, t_now)
     inv7, left = live.Inverter(hub, sn7), []
     left.append(len(history.missing_buckets(hub, inv7)))
